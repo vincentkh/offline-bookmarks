@@ -46,8 +46,10 @@ Tout autre hébergement statique en HTTPS convient aussi (un NAS, Netlify, Cloud
 
 ## Récupérer ses favoris start.me
 
-1. Sur start.me : **Paramètres → Export data**, exporter les favoris (bookmarks) au format HTML,
-   puis télécharger le fichier depuis l'onglet **My exports** (le lien reste valable 48 h).
+1. Sur start.me : icône du compte (en haut à droite) → **Account details** → **Data** → **Exports**.
+   Cocher les pages à exporter, cliquer **Export** (en haut à droite) puis **Export bookmarks**.
+   Un onglet **My exports** s'ouvre : le lien de téléchargement du fichier HTML y apparaît quand
+   l'export est prêt.
 2. Dans Favoris : menu ⋮ → **Importer un fichier…** et choisir ce fichier (ou le déposer sur la page).
 
 Chaque page start.me devient une page, chaque widget une carte. Un export de favoris de

@@ -1424,7 +1424,11 @@ function parseBookmarkTree(text) {
             if (n?.tagName === 'DL') sub = n;
           }
           const name = heading.textContent.trim() || 'Sans titre';
-          node.folders.push(sub ? walk(sub, name) : { title: name, links: [], folders: [] });
+          const folder = sub ? walk(sub, name) : { title: name, links: [], folders: [] };
+          // start.me indique le nombre de colonnes de chaque page : <H3 PAGE="true" COLUMNS="6">
+          const cols = parseInt(heading.getAttribute('columns'), 10);
+          if (cols > 0) folder.columns = cols;
+          node.folders.push(folder);
         } else if (a) {
           node.links.push({ url: a.getAttribute('href').trim(), title: a.textContent.trim() });
         }
@@ -1455,8 +1459,8 @@ function folderToCards(folder, prefix = '') {
   return cards;
 }
 
-function pageFromCards(name, cards) {
-  const page = newPage(name, 3);
+function pageFromCards(name, cards, columns = 3) {
+  const page = newPage(name, columns);
   for (const card of cards) lightestColumn(page).push(card);
   return page;
 }
@@ -1474,7 +1478,7 @@ function importBookmarks(text) {
       const own = cardFromLinks(folder.title, folder.links);
       if (own) cards.push(own);
       for (const sub of folder.folders) cards.push(...folderToCards(sub));
-      if (cards.length) pages.push(pageFromCards(folder.title, cards));
+      if (cards.length) pages.push(pageFromCards(folder.title, cards, folder.columns));
     }
     const loose = cardFromLinks('Divers', root.links);
     if (loose) pages.push(pageFromCards('Import', [loose]));

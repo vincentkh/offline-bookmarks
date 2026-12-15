@@ -559,7 +559,7 @@ function cardSelect(selectedId) {
   return select;
 }
 
-function linkDialog({ linkId, cardId, url = '', title = '' } = {}) {
+function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved } = {}) {
   const found = linkId ? findLink(linkId) : null;
   const link = found?.link;
   if (!link && !state.pages.some((p) => p.columns.flat().length)) {
@@ -571,7 +571,7 @@ function linkDialog({ linkId, cardId, url = '', title = '' } = {}) {
   }
   const defaultCard = found?.card.id ?? cardId ?? (currentPage().columns.flat()[0] ?? state.pages.flatMap((p) => p.columns.flat())[0]).id;
 
-  const urlIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'exemple.fr ou https://…', value: link?.url ?? url, autofocus: !link });
+  const urlIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'exemple.fr ou https://…', value: link?.url ?? url, autofocus: !link && !url });
   const urlErr = h('span', { class: 'field-error', hidden: true }, 'Adresse invalide.');
   const titleIn = h('input', { type: 'text', placeholder: 'Facultatif : le nom du site par défaut', value: link?.title ?? title });
   const iconIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'https://…/logo.png', value: link?.icon ?? '' });
@@ -584,6 +584,7 @@ function linkDialog({ linkId, cardId, url = '', title = '' } = {}) {
   openDialog({
     title: link ? 'Modifier le lien' : 'Ajouter un lien',
     body: [
+      note ? h('p', { class: 'dlg-note' }, note) : null,
       urlField,
       field('Titre', titleIn),
       field('Carte', cardIn),
@@ -625,6 +626,7 @@ function linkDialog({ linkId, cardId, url = '', title = '' } = {}) {
           target.card.collapsed = false;
           save();
           render();
+          onSaved?.(target.card);
           if (target.page.id !== state.activePage) toast(`Enregistré dans « ${target.card.title} » (page ${target.page.name})`);
           else flash(saved.id);
           return true;
@@ -1518,4 +1520,62 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localho
   navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('Favoris : service worker non installé', err));
 }
 
+/* ---------- Partage depuis une autre appli (share_target du manifeste, Android) ----------
+ * « Partager → Favoris » ouvre ./?share_title=…&share_text=…&share_url=…
+ * Selon l'appli, l'adresse arrive dans share_url ou au milieu de share_text. */
+
+const SHARE_CARD_KEY = 'favoris:share-card';
+const URL_IN_TEXT = /https?:\/\/[^\s<>"']+/gi;
+
+function firstUrlIn(s) {
+  const m = String(s || '').match(URL_IN_TEXT);
+  if (!m) return '';
+  let u = m[0].replace(/[.,;:!?»”’]+$/, '');
+  if (u.endsWith(')') && !u.includes('(')) u = u.slice(0, -1);
+  return normalizeUrl(u);
+}
+
+function sharedLink(params) {
+  const text = params.get('share_text') || '';
+  let title = (params.get('share_title') || '').trim();
+  const url = normalizeUrl(params.get('share_url') || '') || firstUrlIn(text) || firstUrlIn(title);
+  if (!title || firstUrlIn(title)) {
+    title = text.replace(URL_IN_TEXT, ' ').replace(/\s+/g, ' ').replace(/^[\s\-–—:|]+|[\s\-–—:|]+$/g, '');
+  }
+  return { url, title: title.slice(0, 200) };
+}
+
+function findLinkByUrl(url) {
+  const key = (u) => u.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
+  const k = key(url);
+  for (const page of state.pages) {
+    for (const card of page.columns.flat()) {
+      const link = card.links.find((l) => key(l.url) === k);
+      if (link) return { page, card, link };
+    }
+  }
+  return null;
+}
+
+function handleShare() {
+  const params = new URLSearchParams(location.search);
+  if (![...params.keys()].some((k) => k.startsWith('share_'))) return;
+  history.replaceState(null, '', location.pathname + location.hash);
+  const { url, title } = sharedLink(params);
+  if (!url) {
+    toast('Aucune adresse web trouvée dans ce partage.');
+    return;
+  }
+  const dup = findLinkByUrl(url);
+  const lastCard = localStorage.getItem(SHARE_CARD_KEY);
+  linkDialog({
+    url,
+    title,
+    cardId: lastCard && findCard(lastCard) ? lastCard : undefined,
+    note: dup ? `Ce lien est déjà dans « ${dup.card.title || 'Sans titre'} » (page ${dup.page.name}).` : '',
+    onSaved: (card) => localStorage.setItem(SHARE_CARD_KEY, card.id),
+  });
+}
+
 render();
+handleShare();

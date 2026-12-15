@@ -8,6 +8,7 @@ Aucune dépendance, aucun serveur à faire tourner : de simples fichiers statiqu
   Sur téléphone : appui long, puis glisser. Lâcher un élément sur l'onglet d'une page l'y envoie
   (ou le survoler un instant pour ouvrir la page et le placer précisément).
 - **Réglages par carte** : taille des icônes, taille du texte, affichage en liste ou en grille.
+- **Partager → Favoris** sur Android pour ajouter un lien depuis n'importe quelle appli.
 - Recherche dans tous les liens, thème clair / sombre, export et import en fichier.
 
 ## Fichiers
@@ -64,6 +65,12 @@ navigateur (Chrome, Firefox) s'importe de la même façon.
   **Page : nom et colonnes…**) pour la renommer, changer son nombre de colonnes, la déplacer ou la supprimer.
 - **Ajout rapide sur PC** : glisser une adresse depuis la barre du navigateur, ou un lien d'une
   page web, directement sur une carte.
+- **Ajout rapide sur Android** : une fois l'appli installée, **Partager → Favoris** depuis Chrome
+  ou une autre appli ouvre la fiche « Ajouter un lien » déjà remplie ; il reste à choisir la carte
+  (la dernière utilisée est proposée). Un lien déjà enregistré est signalé. Marche aussi hors ligne.
+  Si l'appli était installée avant cette fonction, Favoris peut mettre jusqu'à un jour à apparaître
+  dans le menu Partager ; la désinstaller puis la réinstaller la fait apparaître tout de suite.
+  Pas d'équivalent sur iPhone, Safari ne le permet pas aux applis web.
 - **Recherche** : la touche `/`, puis `↑` `↓` et `Entrée` pour ouvrir le lien choisi.
 - **Annuler** : après une suppression ou un import, le bouton « Annuler » de la notification.
 

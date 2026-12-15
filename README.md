@@ -9,6 +9,7 @@ Aucune dépendance, aucun serveur à faire tourner : de simples fichiers statiqu
   (ou le survoler un instant pour ouvrir la page et le placer précisément).
 - **Réglages par carte** : taille des icônes, taille du texte, affichage en liste ou en grille.
 - **Partager → Favoris** sur Android pour ajouter un lien depuis n'importe quelle appli.
+- **Fond d'écran** : une couleur ou une image, comme sur start.me.
 - Recherche dans tous les liens, thème clair / sombre, export et import en fichier.
 
 ## Fichiers
@@ -52,8 +53,13 @@ Tout autre hébergement statique en HTTPS convient aussi (un NAS, Netlify, Cloud
    l'export est prêt.
 2. Dans Favoris : menu ⋮ → **Importer un fichier…** et choisir ce fichier (ou le déposer sur la page).
 
-Chaque page start.me devient une page, chaque widget une carte. Un export de favoris de
-navigateur (Chrome, Firefox) s'importe de la même façon.
+Chaque page start.me devient une page, chaque widget une carte, avec le même nombre de colonnes
+(6 au plus). start.me liste les widgets colonne par colonne sans dire où chaque colonne s'arrête :
+l'import coupe la liste là où les colonnes ont les hauteurs les plus proches, ce qui retrouve en
+général la disposition d'origine ; sinon, il suffit de glisser les cartes. Les pages d'exemple
+Perso et Pro, si elles n'ont jamais été modifiées, peuvent être retirées au passage (case cochée
+par défaut). Les widgets de notes et de tâches ne font pas partie de l'export start.me.
+Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même façon.
 
 ## Utilisation
 
@@ -63,8 +69,13 @@ navigateur (Chrome, Firefox) s'importe de la même façon.
   ses réglages. Des boutons « Ajouter un lien » et « Nouvelle carte » apparaissent.
 - **Réglages d'une carte** : bouton ⋯ de la carte → **Titre, taille et affichage…**. Les curseurs
   s'appliquent en direct ; « Appliquer ces réglages à toute la page » les recopie sur les autres cartes.
-- **Pages** : le `+` à côté des onglets en crée une ; double-clic sur un onglet (ou menu ⋮ →
-  **Page : nom et colonnes…**) pour la renommer, changer son nombre de colonnes, la déplacer ou la supprimer.
+- **Pages** : le `+` à côté des onglets en crée une (ou menu ⋮ → **Nouvelle page**) ;
+  menu ⋮ → **Supprimer la page « … »** supprime la page affichée (« Annuler » pour revenir en
+  arrière) ; double-clic sur un onglet (ou menu ⋮ → **Page : nom et colonnes…**) pour la renommer,
+  changer son nombre de colonnes ou la déplacer.
+- **Fond d'écran** : menu ⋮ → **Fond d'écran…** : aucun, une couleur, ou une image (choisie sur
+  l'appareil, ou par son adresse web). Le réglage est propre à chaque appareil et ne fait pas partie
+  des sauvegardes ; l'image reste disponible hors ligne.
 - **Ajout rapide sur PC** : glisser une adresse depuis la barre du navigateur, ou un lien d'une
   page web, directement sur une carte.
 - **Ajout rapide sur Android** : une fois l'appli installée, **Partager → Favoris** depuis Chrome

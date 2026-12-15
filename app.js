@@ -23,6 +23,7 @@ const I = {
   theme: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   upload: '<svg viewBox="0 0 24 24"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>',
+  image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
 };
 
 /* ---------- Outils ---------- */
@@ -345,7 +346,10 @@ function renderTabs() {
 
 function renderBoard() {
   const page = currentPage();
-  const columns = h('div', { class: 'columns', style: { '--cols': page.columnCount } },
+  // Largeur minimale d'une colonne : plus la page a de colonnes, plus elles peuvent être étroites
+  // (comme sur start.me), pour que 6 colonnes tiennent côte à côte sur un écran de portable.
+  const colMin = page.columnCount >= 5 ? 180 : page.columnCount === 4 ? 220 : 260;
+  const columns = h('div', { class: 'columns', style: { '--cols': page.columnCount, '--col-min': `${colMin}px` } },
     page.columns.map((col, ci) =>
       h('div', { class: 'column' + (col.length ? '' : ' empty'), 'data-col': ci },
         col.map(renderCard),
@@ -418,7 +422,7 @@ function closeMenu() {
 function openMenu(anchor, items) {
   if (menuEl?._anchor === anchor) { closeMenu(); return; }
   closeMenu();
-  menuEl = h('div', { class: 'menu', role: 'menu' }, items.map((it) =>
+  menuEl = h('div', { class: 'menu', role: 'menu' }, items.filter(Boolean).map((it) =>
     it === '-'
       ? h('hr')
       : h('button', {
@@ -461,8 +465,10 @@ function openMainMenu(anchor) {
     { label: 'Nouvelle carte', icon: I.card, fn: () => cardDialog() },
     { label: 'Nouvelle page', icon: I.page, fn: () => pageDialog() },
     { label: 'Page : nom et colonnes…', icon: I.columns, fn: () => pageDialog(currentPage()) },
+    state.pages.length > 1 && { label: `Supprimer la page « ${currentPage().name} »`, icon: I.trash, danger: true, fn: () => deletePage(currentPage()) },
     '-',
     { label: `Thème ${THEME_LABEL[state.settings.theme]}`, icon: I.theme, hint: 'changer', fn: cycleTheme },
+    { label: 'Fond d’écran…', icon: I.image, fn: wallpaperDialog },
     '-',
     { label: 'Exporter une sauvegarde', icon: I.download, hint: '.json', fn: exportJson },
     { label: 'Exporter pour un navigateur', icon: I.download, hint: '.html', fn: exportHtml },
@@ -1461,8 +1467,38 @@ function folderToCards(folder, prefix = '') {
 
 function pageFromCards(name, cards, columns = 3) {
   const page = newPage(name, columns);
-  for (const card of cards) lightestColumn(page).push(card);
+  page.columns = splitIntoColumns(cards, page.columnCount);
   return page;
+}
+
+// start.me exporte les widgets colonne par colonne, de haut en bas, sans dire où chaque colonne
+// s'arrête. On coupe donc la liste en tranches consécutives, une par colonne, en choisissant les
+// coupures qui donnent les hauteurs les plus égales possible (somme des carrés minimale).
+function splitIntoColumns(cards, count) {
+  const columns = Array.from({ length: count }, () => []);
+  const n = cards.length;
+  const k = Math.min(count, n);
+  if (!k) return columns;
+  const prefix = [0];
+  for (const c of cards) prefix.push(prefix.at(-1) + 2 + c.links.length); // même mesure que columnWeight
+  const cost = Array.from({ length: k + 1 }, () => new Array(n + 1).fill(Infinity));
+  const cut = Array.from({ length: k + 1 }, () => new Array(n + 1).fill(0));
+  cost[0][0] = 0;
+  for (let j = 1; j <= k; j++) {
+    for (let i = j; i <= n; i++) {
+      for (let p = j - 1; p < i; p++) {
+        const height = prefix[i] - prefix[p];
+        const c = cost[j - 1][p] + height * height;
+        if (c < cost[j][i]) { cost[j][i] = c; cut[j][i] = p; }
+      }
+    }
+  }
+  for (let j = k, i = n; j > 0; j--) {
+    const p = cut[j][i];
+    columns[j - 1] = cards.slice(p, i);
+    i = p;
+  }
+  return columns;
 }
 
 function importBookmarks(text) {
@@ -1490,17 +1526,180 @@ function importBookmarks(text) {
   }
   if (!pages.length) throw new Error('aucun lien trouvé dans ce fichier');
 
+  // Les pages d'exemple jamais modifiées (Perso, Pro) peuvent partir avec l'import.
+  const examples = state.pages.filter(isUntouchedExample);
+  const dropExamples = h('input', { type: 'checkbox', checked: examples.length > 0 });
   openDialog({
     title: 'Importer des favoris',
     body: [
       h('p', null, `Ce fichier contient ${summary(pages)}.`),
       h('p', { class: 'field-hint' }, 'Ils seront ajoutés comme nouvelles pages, sans toucher à vos pages actuelles.'),
+      examples.length
+        ? h('label', { class: 'check' }, dropExamples, `Retirer les pages d’exemple (${examples.map((p) => p.name).join(', ')})`)
+        : null,
     ],
     actions: [
       { label: 'Annuler' },
-      { label: 'Importer', kind: 'primary', fn: () => withUndo(`Import terminé : ${summary(pages)}`, () => addPages(pages)) },
+      {
+        label: 'Importer',
+        kind: 'primary',
+        fn: () => withUndo(`Import terminé : ${summary(pages)}`, () => {
+          if (examples.length && dropExamples.checked) state.pages = state.pages.filter((p) => !examples.includes(p));
+          addPages(pages);
+        }),
+      },
     ],
   });
+}
+
+function isUntouchedExample(page) {
+  const sig = (p) => JSON.stringify([p.name, p.columns.flat().map((c) => [c.title, c.links.map((l) => l.url)])]);
+  return defaultState().pages.some((d) => sig(d) === sig(page));
+}
+
+/* ---------- Fond d'écran ----------
+ * Réglage propre à chaque appareil, hors des sauvegardes : aucun, une couleur, ou une image.
+ * Une image de l'appareil est réduite puis rangée dans le cache du navigateur (localStorage est
+ * trop petit) ; une image venant d'une adresse web est mise en cache par le service worker,
+ * comme les icônes, pour rester visible hors ligne. */
+
+const WALL_KEY = 'favoris:wallpaper';
+const WALL_CACHE = 'favoris-wallpaper';
+const WALL_FILE = new URL('wallpaper-image', location.href).href;
+const WALL_MAX_SIDE = 2560;
+
+function loadWallpaper() {
+  try { return JSON.parse(localStorage.getItem(WALL_KEY)) || { type: 'none' }; } catch { return { type: 'none' }; }
+}
+
+let wallpaper = loadWallpaper();
+let wallObjectUrl = '';
+const wallEl = h('div', { class: 'wallpaper', 'aria-hidden': 'true' });
+document.body.prepend(wallEl);
+
+const wallCache = () => (globalThis.caches ? caches.open(WALL_CACHE) : Promise.reject(new Error('stockage indisponible')));
+const cssUrl = (u) => `url("${String(u).replace(/["\\\n]/g, (c) => `\\${c === '\n' ? 'a ' : c}`)}")`;
+
+async function wallpaperImageUrl() {
+  if (wallpaper.type === 'url') return wallpaper.url;
+  if (wallpaper.type !== 'file') return '';
+  if (wallObjectUrl) return wallObjectUrl;
+  const res = await wallCache().then((c) => c.match(WALL_FILE)).catch(() => null);
+  if (!res) return '';
+  wallObjectUrl = URL.createObjectURL(await res.blob());
+  return wallObjectUrl;
+}
+
+function forgetWallpaperFile() {
+  if (wallObjectUrl) URL.revokeObjectURL(wallObjectUrl);
+  wallObjectUrl = '';
+}
+
+async function applyWallpaper() {
+  const type = wallpaper.type;
+  const image = await wallpaperImageUrl();
+  if (type !== wallpaper.type) return; // un autre choix est arrivé entre-temps
+  const color = type === 'color' ? wallpaper.color : '';
+  wallEl.style.background = color || (image ? `#000 center / cover no-repeat ${cssUrl(image)}` : '');
+  document.body.classList.toggle('has-wallpaper', !!(color || image));
+}
+
+function setWallpaper(next) {
+  wallpaper = next;
+  localStorage.setItem(WALL_KEY, JSON.stringify(next));
+  return applyWallpaper();
+}
+
+async function storeWallpaperFile(file) {
+  const bitmap = await createImageBitmap(file).catch(() => { throw new Error('format d’image non reconnu'); });
+  const scale = Math.min(1, WALL_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const canvas = h('canvas', { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  const blob = await new Promise((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('image illisible'))), 'image/jpeg', 0.85));
+  const cache = await wallCache();
+  await cache.put(WALL_FILE, new Response(blob, { headers: { 'Content-Type': 'image/jpeg' } }));
+  forgetWallpaperFile();
+}
+
+function wallpaperDialog() {
+  const mode = wallpaper.type === 'file' || wallpaper.type === 'url' ? 'image' : wallpaper.type;
+  const preview = h('div', { class: 'wallpaper-preview' });
+  const showPreview = async () => {
+    const image = await wallpaperImageUrl();
+    preview.style.backgroundImage = image ? cssUrl(image) : '';
+  };
+
+  const colorIn = h('input', { type: 'color', value: wallpaper.color || '#2b3a55' });
+  colorIn.addEventListener('input', () => setWallpaper({ type: 'color', color: colorIn.value }));
+
+  const fileIn = h('input', { type: 'file', accept: 'image/*', hidden: true });
+  const pickBtn = h('button', { type: 'button', class: 'btn' }, 'Choisir une image sur l’appareil…');
+  pickBtn.addEventListener('click', () => fileIn.click());
+  fileIn.addEventListener('change', async () => {
+    const file = fileIn.files[0];
+    fileIn.value = '';
+    if (!file) return;
+    pickBtn.disabled = true;
+    pickBtn.textContent = 'Préparation de l’image…';
+    try {
+      await storeWallpaperFile(file);
+      urlIn.value = '';
+      await setWallpaper({ type: 'file', at: Date.now() }); // la date prévient les autres onglets
+      await showPreview();
+    } catch (err) {
+      toast(`Image impossible à utiliser : ${err.message}`);
+    } finally {
+      pickBtn.disabled = false;
+      pickBtn.textContent = 'Choisir une image sur l’appareil…';
+    }
+  });
+
+  const urlIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'https://…/image.jpg', value: wallpaper.type === 'url' ? wallpaper.url : '' });
+  const urlErr = h('span', { class: 'field-error', hidden: true }, 'Adresse invalide.');
+  urlIn.addEventListener('input', () => { urlIn.classList.remove('invalid'); urlErr.hidden = true; });
+  urlIn.addEventListener('change', async () => {
+    if (!urlIn.value.trim()) return;
+    const u = normalizeUrl(urlIn.value);
+    if (!/^https?:/i.test(u)) { urlIn.classList.add('invalid'); urlErr.hidden = false; return; }
+    urlIn.value = u;
+    await setWallpaper({ type: 'url', url: u });
+    navigator.serviceWorker?.controller?.postMessage({ type: 'cache-icon', url: u });
+    await showPreview();
+  });
+  const urlField = field('Ou l’adresse web d’une image', urlIn);
+  urlField.append(urlErr);
+
+  const colorPart = h('div', { class: 'dlg-part', hidden: mode !== 'color' }, field('Couleur', colorIn));
+  const imagePart = h('div', { class: 'dlg-part', hidden: mode !== 'image' }, preview, pickBtn, fileIn, urlField,
+    h('p', { class: 'field-hint' }, 'L’image reste sur cet appareil : elle n’est pas incluse dans les sauvegardes.'));
+
+  const choose = async (v) => {
+    colorPart.hidden = v !== 'color';
+    imagePart.hidden = v !== 'image';
+    if (v === 'none') await setWallpaper({ type: 'none' });
+    else if (v === 'color') await setWallpaper({ type: 'color', color: colorIn.value });
+    else {
+      // Reprend l'image déjà choisie, s'il y en a une.
+      const hasFile = await wallCache().then((c) => c.match(WALL_FILE)).then(Boolean).catch(() => false);
+      if (urlIn.value) await setWallpaper({ type: 'url', url: urlIn.value });
+      else if (hasFile) await setWallpaper({ type: 'file', at: Date.now() });
+      await showPreview();
+    }
+  };
+
+  openDialog({
+    title: 'Fond d’écran',
+    sheet: true,
+    body: [
+      field('Fond', segmented([['none', 'Aucun'], ['color', 'Couleur'], ['image', 'Image']], mode, choose)),
+      colorPart,
+      imagePart,
+    ],
+    actions: [{ label: 'OK', kind: 'primary', submit: true }],
+  });
+  if (mode === 'image') showPreview();
 }
 
 /* ---------- Démarrage ---------- */
@@ -1509,6 +1708,11 @@ window.addEventListener('storage', (e) => {
   if (e.key === KEY && !drag) {
     state = load();
     render();
+  }
+  if (e.key === WALL_KEY) {
+    wallpaper = loadWallpaper();
+    forgetWallpaperFile();
+    applyWallpaper();
   }
 });
 
@@ -1582,4 +1786,5 @@ function handleShare() {
 }
 
 render();
+applyWallpaper();
 handleShare();

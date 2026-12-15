@@ -363,7 +363,7 @@ function renderCard(card) {
   return h('section', {
     class: 'card' + (card.collapsed ? ' collapsed' : ''),
     'data-id': card.id,
-    style: { '--icon': `${card.iconSize}px`, '--text': `${card.textSize}px` },
+    style: { '--icon': `${card.iconSize}px`, '--text-size': `${card.textSize}px` },
   },
     h('header', { class: 'card-head' },
       h('button', { type: 'button', class: 'icon-btn chev', title: card.collapsed ? 'Déplier' : 'Replier', 'aria-expanded': String(!card.collapsed), html: I.chevron }),
@@ -666,7 +666,7 @@ function cardSettings(card) {
     const el = cardEl();
     if (el) {
       el.style.setProperty('--icon', `${card.iconSize}px`);
-      el.style.setProperty('--text', `${card.textSize}px`);
+      el.style.setProperty('--text-size', `${card.textSize}px`);
       const links = el.querySelector('.links');
       links?.classList.toggle('grid', card.view === 'grid');
       links?.classList.toggle('list', card.view === 'list');
@@ -947,7 +947,7 @@ function startDrag() {
   if (p.kind === 'link') {
     const cardEl = p.el.closest('.card');
     const view = cardEl.querySelector('.links')?.classList.contains('grid') ? 'grid' : 'list';
-    ghost = h('div', { class: 'drag-ghost', style: { '--icon': cardEl.style.getPropertyValue('--icon'), '--text': cardEl.style.getPropertyValue('--text') } },
+    ghost = h('div', { class: 'drag-ghost', style: { '--icon': cardEl.style.getPropertyValue('--icon'), '--text-size': cardEl.style.getPropertyValue('--text-size') } },
       h('div', { class: 'links ' + view }, p.el.cloneNode(true)));
   } else {
     ghost = h('div', { class: 'drag-ghost ghost-card' }, p.el.cloneNode(true));

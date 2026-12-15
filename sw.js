@@ -2,7 +2,7 @@
  * Fichiers de l'appli : servis depuis le cache, mis à jour en arrière-plan (visible au rechargement suivant).
  * Icônes des sites : mises en cache seulement quand la page confirme qu'elles s'affichent. */
 
-const VERSION = '1';
+const VERSION = '2';
 const SHELL = `favoris-shell-${VERSION}`;
 const ICONS = 'favoris-icons';
 const FILES = [

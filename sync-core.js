@@ -164,7 +164,9 @@ export function cleanCard(c) {
 }
 
 export function cleanPage(p) {
-  return { id: p.id, name: p.name, columnCount: p.columnCount, columns: p.columns.map((col) => col.map(cleanCard)) };
+  const page = { id: p.id, name: p.name, columnCount: p.columnCount, columns: p.columns.map((col) => col.map(cleanCard)) };
+  if (Array.isArray(p.widths) && p.widths.length === p.columnCount) page.widths = [...p.widths];
+  return page;
 }
 
 /** Texte stable d'un document, pour savoir si deux documents sont identiques. */
@@ -188,7 +190,7 @@ function flatten(doc) {
   const C = new Map();
   const L = new Map();
   (doc?.pages ?? []).forEach((p, order) => {
-    P.set(p.id, { order, name: p.name, columnCount: p.columnCount });
+    P.set(p.id, { order, name: p.name, columnCount: p.columnCount, widths: Array.isArray(p.widths) ? p.widths.join(' ') : '' });
     p.columns.forEach((col, ci) => col.forEach((c, pos) => {
       C.set(c.id, { page: p.id, col: ci, pos, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed });
       c.links.forEach((l, lpos) => L.set(l.id, { card: c.id, pos: lpos, url: l.url, title: l.title ?? '', icon: l.icon ?? '' }));
@@ -227,9 +229,12 @@ function mergeMap(base, local, remote, preferLocal) {
 const byPos = (key) => ([idA, a], [idB, b]) => a[key] - b[key] || (idA < idB ? -1 : idA > idB ? 1 : 0);
 
 function rebuild(P, C, L) {
-  const pages = [...P].sort(byPos('order')).map(([id, p]) => ({
-    id, name: p.name, columnCount: p.columnCount, columns: Array.from({ length: p.columnCount }, () => []),
-  }));
+  const pages = [...P].sort(byPos('order')).map(([id, p]) => {
+    const page = { id, name: p.name, columnCount: p.columnCount, columns: Array.from({ length: p.columnCount }, () => []) };
+    const widths = p.widths ? p.widths.split(' ').map(Number) : [];
+    if (widths.length === p.columnCount && widths.every((w) => w > 0)) page.widths = widths; // sinon : largeurs égales
+    return page;
+  });
   const pageById = new Map(pages.map((p) => [p.id, p]));
   const cards = new Map();
   for (const [id, c] of [...C].sort(byPos('pos'))) {

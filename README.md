@@ -56,7 +56,7 @@ Tout autre hébergement statique en HTTPS convient aussi (un NAS, Netlify, Cloud
 2. Dans Favoris : menu ⋮ → **Importer un fichier…** et choisir ce fichier (ou le déposer sur la page).
 
 Chaque page start.me devient une page, chaque widget une carte, avec le même nombre de colonnes
-(6 au plus). start.me liste les widgets colonne par colonne sans dire où chaque colonne s'arrête :
+(6 au plus ; l'export ne contient pas leur largeur). start.me liste les widgets colonne par colonne sans dire où chaque colonne s'arrête :
 l'import coupe la liste là où les colonnes ont les hauteurs les plus proches, ce qui retrouve en
 général la disposition d'origine ; sinon, il suffit de glisser les cartes. Les pages d'exemple
 Perso et Pro, si elles n'ont jamais été modifiées, peuvent être retirées au passage (case cochée
@@ -75,6 +75,11 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   menu ⋮ → **Supprimer la page « … »** supprime la page affichée (« Annuler » pour revenir en
   arrière) ; double-clic sur un onglet (ou menu ⋮ → **Page : nom et colonnes…**) pour la renommer,
   changer son nombre de colonnes ou la déplacer.
+- **Largeur des colonnes** : sur grand écran, en mode édition, une poignée apparaît entre deux
+  colonnes ; la faire glisser élargit l'une et rétrécit l'autre (au clavier : Tab jusqu'à la
+  poignée, puis ← →). Double-clic sur une poignée, ou **Largeurs égales** dans la fiche de la page,
+  pour revenir à des colonnes égales. Si l'écran est trop étroit pour ces largeurs, les colonnes
+  redeviennent égales et passent à la ligne ; changer le nombre de colonnes remet les largeurs à égalité.
 - **Fond d'écran** : menu ⋮ → **Fond d'écran…** : aucun, une couleur, ou une image (choisie sur
   l'appareil, ou par son adresse web). Le réglage est propre à chaque appareil et ne fait pas partie
   des sauvegardes ; l'image reste disponible hors ligne.

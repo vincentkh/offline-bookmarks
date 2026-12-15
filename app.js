@@ -9,6 +9,8 @@ import {
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
+const WIDTH_LIMITS = [0.25, 4]; // largeur relative d'une colonne
+const COL_MIN_PX = 150; // largeur minimale d'une colonne élargie ou rétrécie à la main
 const LONG_PRESS_MS = 280;
 const TOUCH_TOLERANCE = 10;
 const MOUSE_TOLERANCE = 5;
@@ -133,6 +135,13 @@ function normCard(c) {
   };
 }
 
+/** Largeurs relatives des colonnes d'une page ; null = toutes égales. */
+function normWidths(widths, count) {
+  if (!Array.isArray(widths) || widths.length !== count) return null;
+  const w = widths.map((x) => Math.round(Math.min(WIDTH_LIMITS[1], Math.max(WIDTH_LIMITS[0], Number(x) || 1)) * 100) / 100);
+  return w.every((x) => x === w[0]) ? null : w;
+}
+
 /** Valide et répare des données (stockage ou fichier importé). */
 function normalize(raw) {
   if (!raw || typeof raw !== 'object' || !Array.isArray(raw.pages)) {
@@ -146,6 +155,8 @@ function normalize(raw) {
       for (const c of col) if (c && typeof c === 'object') columns[Math.min(i, columnCount - 1)].push(normCard(c));
     });
     const page = { id: p.id, name: typeof p.name === 'string' && p.name.trim() ? p.name : 'Page', columnCount, columns };
+    const widths = normWidths(p.widths, columnCount);
+    if (widths) page.widths = widths;
     if (p.sync === true) page.sync = true;
     return page;
   });
@@ -238,6 +249,7 @@ const lightestColumn = (page) => page.columns.reduce((a, b) => (columnWeight(b) 
 function setColumnCount(page, n) {
   n = clamp(n, LIMITS.cols, page.columnCount);
   if (n === page.columnCount) return;
+  delete page.widths; // nouveau nombre de colonnes : largeurs égales
   if (n > page.columnCount) {
     while (page.columns.length < n) page.columns.push([]);
   } else {
@@ -372,6 +384,7 @@ function renderBoard() {
         h('button', { type: 'button', class: 'btn primary', 'data-action': 'new-card' }, 'Créer une carte'))
     : null;
   board.replaceChildren(...[empty, columns].filter(Boolean));
+  fitColumns();
   if (drag) board.querySelector(`[data-id="${drag.id}"]`)?.classList.add('drag-source');
 }
 
@@ -741,6 +754,12 @@ function pageDialog(page) {
     field('Colonnes', segmented([1, 2, 3, 4, 5, 6].map((n) => [n, String(n)]), cols, (v) => { cols = v; }),
       'Sur un écran étroit, les colonnes passent les unes sous les autres.'),
   ];
+  if (page) {
+    const equal = h('button', { type: 'button', class: 'btn', hidden: !page.widths }, 'Largeurs égales');
+    equal.addEventListener('click', () => { setWidths(page.id, null); equal.hidden = true; });
+    body.push(field('Largeur des colonnes', equal,
+      'Sur grand écran, en mode édition (crayon), fais glisser les poignées entre les colonnes.'));
+  }
   const syncIn = h('input', { type: 'checkbox', checked: !!page?.sync });
   if (syncReady()) {
     body.push(h('label', { class: 'check' }, syncIn, 'Synchroniser cette page avec mes autres appareils'));
@@ -1578,6 +1597,139 @@ function isUntouchedExample(page) {
   return defaultState().pages.some((d) => sig(d) === sig(page));
 }
 
+/* ---------- Largeur des colonnes ----------
+ * Sur un écran assez large, une page peut avoir des colonnes de largeurs différentes
+ * (page.widths : largeurs relatives). En mode édition, une poignée entre deux colonnes se fait
+ * glisser, ou se règle au clavier (flèches gauche / droite) ; double-clic : largeurs égales. */
+
+let colResizing = false;
+
+const pageWidths = (page) => page.widths ?? Array(page.columnCount).fill(1);
+const widthsTemplate = (widths) => widths.map((w) => `minmax(0, ${w}fr)`).join(' ');
+const sumOf = (list) => list.reduce((a, b) => a + b, 0);
+
+function columnsGeometry(el, n) {
+  const gap = parseFloat(getComputedStyle(el).columnGap) || 16;
+  return { gap, inner: el.clientWidth - gap * (n - 1) };
+}
+
+/** Applique les largeurs si toutes les colonnes tiennent côte à côte ; sinon, colonnes égales qui passent à la ligne. */
+function fitColumns() {
+  const el = board.querySelector('.columns');
+  if (!el) return;
+  const page = currentPage();
+  const n = page.columnCount;
+  const widths = pageWidths(page);
+  const { inner } = columnsGeometry(el, n);
+  // Marge sous le minimum du glisser : une barre de défilement ou un arrondi ne fait pas tout basculer.
+  const min = page.widths ? COL_MIN_PX * 0.8 : parseFloat(el.style.getPropertyValue('--col-min')) || 260;
+  const fits = n > 1 && !matchMedia('(max-width: 640px)').matches && (Math.min(...widths) / sumOf(widths)) * inner >= min;
+  const custom = fits && (!!page.widths || editing);
+  el.classList.toggle('custom', custom);
+  el.style.setProperty('--widths', widthsTemplate(widths));
+  el.querySelectorAll('.col-resize').forEach((handle) => handle.remove());
+  if (!custom || !editing) return;
+  for (let i = 0; i < n - 1; i++) {
+    el.append(h('div', {
+      class: 'col-resize',
+      role: 'separator',
+      tabindex: 0,
+      'aria-orientation': 'vertical',
+      'aria-label': `Largeur des colonnes ${i + 1} et ${i + 2}`,
+      title: 'Glisser pour changer la largeur · double-clic : largeurs égales',
+      'data-i': i,
+    }));
+  }
+  positionHandles(el);
+}
+
+function positionHandles(el) {
+  const cols = el.querySelectorAll(':scope > .column');
+  const { gap } = columnsGeometry(el, cols.length);
+  for (const handle of el.querySelectorAll('.col-resize')) {
+    const col = cols[+handle.dataset.i];
+    handle.style.left = `${col.offsetLeft + col.offsetWidth + gap / 2}px`;
+  }
+}
+
+function setWidths(pageId, widths) {
+  const page = findPage(pageId);
+  if (!page) return;
+  const w = normWidths(widths, page.columnCount);
+  if (w) page.widths = w;
+  else delete page.widths;
+  save();
+  fitColumns();
+}
+
+/** Déplace la frontière entre les colonnes i et i+1 de `delta` (en largeur relative), sans passer sous le minimum. */
+function shiftBoundary(widths, i, delta, minFr, start = widths) {
+  const [a, b] = [start[i], start[i + 1]];
+  const d = Math.max(minFr - a, Math.min(b - minFr, delta));
+  widths[i] = a + d;
+  widths[i + 1] = b - d;
+}
+
+board.addEventListener('pointerdown', (e) => {
+  const handle = e.target.closest('.col-resize');
+  if (!handle) return;
+  e.preventDefault();
+  e.stopPropagation(); // pas de glisser-déposer de carte
+  const el = handle.parentElement;
+  const page = currentPage();
+  const i = +handle.dataset.i;
+  const start = [...pageWidths(page)];
+  const widths = [...start];
+  const { inner } = columnsGeometry(el, widths.length);
+  const sum = sumOf(widths);
+  const minFr = (COL_MIN_PX / inner) * sum;
+  const x0 = e.clientX;
+  colResizing = true;
+  try { handle.setPointerCapture(e.pointerId); } catch { /* pointeur déjà relâché */ }
+  handle.classList.add('active');
+  document.body.classList.add('resizing-cols');
+  const move = (ev) => {
+    shiftBoundary(widths, i, ((ev.clientX - x0) / inner) * sum, minFr, start);
+    el.style.setProperty('--widths', widthsTemplate(widths));
+    positionHandles(el);
+  };
+  const end = () => {
+    handle.removeEventListener('pointermove', move);
+    colResizing = false;
+    document.body.classList.remove('resizing-cols');
+    if (widths.some((w, k) => w !== start[k])) setWidths(page.id, widths);
+    else handle.classList.remove('active');
+  };
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', end, { once: true });
+  handle.addEventListener('pointercancel', end, { once: true });
+});
+
+board.addEventListener('dblclick', (e) => {
+  if (e.target.closest('.col-resize')) setWidths(currentPage().id, null);
+});
+
+board.addEventListener('keydown', (e) => {
+  const handle = e.target.closest?.('.col-resize');
+  if (!handle || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+  e.preventDefault();
+  const el = handle.parentElement;
+  const page = currentPage();
+  const i = +handle.dataset.i;
+  const widths = [...pageWidths(page)];
+  const sum = sumOf(widths);
+  const minFr = (COL_MIN_PX / columnsGeometry(el, widths.length).inner) * sum;
+  shiftBoundary(widths, i, (e.key === 'ArrowLeft' ? -1 : 1) * sum * 0.02, minFr);
+  setWidths(page.id, widths);
+  board.querySelector(`.col-resize[data-i="${i}"]`)?.focus();
+});
+
+let fitTimer = 0;
+new ResizeObserver(() => {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(() => { if (!colResizing) fitColumns(); }, 60);
+}).observe(board);
+
 /* ---------- Fond d'écran ----------
  * Réglage propre à chaque appareil, hors des sauvegardes : aucun, une couleur, ou une image.
  * Une image de l'appareil est réduite puis rangée dans le cache du navigateur (localStorage est
@@ -1750,6 +1902,7 @@ let localChangedAt = Number(localStorage.getItem(CHANGED_AT_KEY)) || 0;
 const syncReady = () => !!(syncMeta?.repo && syncSecrets);
 const saveSyncMeta = () => { if (syncMeta) localStorage.setItem(SYNC_META_KEY, JSON.stringify(syncMeta)); };
 const dialogHoldsData = () => dlg.open && !dlg.syncSafe;
+const userBusy = () => !!drag || colResizing || dialogHoldsData(); // une modification est en cours
 
 function idb(mode, fn) {
   return new Promise((resolve, reject) => {
@@ -1847,7 +2000,7 @@ async function runSync(localOnly) {
       throw new Error('le mot de passe de synchro a été changé depuis un autre appareil : reconnecte celui-ci');
     }
     const remoteDoc = remote ? await unseal(syncSecrets.key, remote.envelope) : null;
-    if (drag || dialogHoldsData()) { scheduleSync(4000); return false; } // une modification est en cours : plus tard
+    if (userBusy()) { scheduleSync(4000); return false; } // une modification est en cours : plus tard
     const local = localSyncDoc(new Set(remoteDoc?.pages.map((p) => p.id)));
     let merged = local;
     if (remoteDoc && !(base && remote.sha === base.sha)) {
@@ -1895,7 +2048,7 @@ async function syncNow({ localOnly = false, manual = false } = {}) {
     setSyncState({ error: 'hors ligne, la synchro reprendra au retour du réseau', offline: true });
     return;
   }
-  if (drag || dialogHoldsData()) { scheduleSync(4000, localOnly); return; }
+  if (userBusy()) { scheduleSync(4000, localOnly); return; }
   syncBusy = runSync(localOnly)
     .then((ran) => setSyncState(ran ? { lastAt: Date.now(), error: '', offline: false } : { error: '', offline: false }))
     .catch((err) => {

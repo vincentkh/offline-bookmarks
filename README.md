@@ -10,6 +10,7 @@ Aucune dépendance, aucun serveur à faire tourner : de simples fichiers statiqu
 - **Réglages par carte** : taille des icônes, taille du texte, affichage en liste ou en grille.
 - **Partager → Favoris** sur Android pour ajouter un lien depuis n'importe quelle appli.
 - **Fond d'écran** : une couleur ou une image, comme sur start.me.
+- **Synchronisation** facultative entre appareils, page par page, chiffrée, via un dépôt GitHub privé.
 - Recherche dans tous les liens, thème clair / sombre, export et import en fichier.
 
 ## Fichiers
@@ -18,6 +19,7 @@ Aucune dépendance, aucun serveur à faire tourner : de simples fichiers statiqu
 | ----------------------- | --------------------------------------------------------------------- |
 | `index.html`            | la page                                                               |
 | `app.js`                | toute la logique (affichage, glisser-déposer, import, export)        |
+| `sync-core.js`          | synchronisation : chiffrement, échanges avec GitHub, fusion           |
 | `styles.css`            | l'apparence, téléphone compris                                        |
 | `sw.js`                 | le service worker : garde l'appli et les icônes pour le hors ligne    |
 | `manifest.webmanifest`  | rend l'appli installable (écran d'accueil, fenêtre à part)            |
@@ -98,6 +100,41 @@ adresse précise : le PC et le téléphone ont chacun leur copie, et `localhost`
 - **Exporter pour un navigateur** crée un fichier `.html` de favoris lisible par Chrome, Firefox ou start.me.
 
 Effacer les données du site dans le navigateur efface aussi les favoris : gardez un export récent.
+
+## Synchronisation entre appareils (facultative)
+
+Seules les pages **cochées** sont synchronisées ; les autres ne quittent jamais l'appareil.
+Les pages synchronisées sont **chiffrées sur l'appareil** (AES-256-GCM, clé tirée d'un mot de passe
+de synchro par PBKDF2) puis rangées dans un seul fichier, `favoris-sync.json`, d'un dépôt GitHub
+**privé**. GitHub ne voit qu'un contenu illisible.
+
+Une seule fois, sur GitHub :
+
+1. Créer un dépôt **privé** vide, par exemple `offline-bookmarks-data`.
+2. Créer une clé d'accès : **Settings → Developer settings → Personal access tokens →
+   Fine-grained tokens → Generate new token**. *Repository access* : **Only select repositories**,
+   ce seul dépôt. *Permissions → Repository permissions* : **Contents : Read and write**. Choisir
+   une durée de validité (il faudra la renouveler à l'expiration).
+
+Puis sur chaque appareil : menu ⋮ → **Synchronisation…**, saisir le dépôt (`compte/nom`), la clé
+d'accès et le mot de passe de synchro (le même partout ; le premier appareil le fait confirmer),
+puis cocher les pages à synchroniser. Une page peut aussi être cochée dans sa fiche
+(double-clic sur l'onglet). Un petit nuage marque les onglets des pages synchronisées.
+
+- **Automatique** : à l'ouverture, quelques secondes après chaque modification, au retour sur
+  l'appli, toutes les 5 minutes, et au retour du réseau. Hors ligne, les changements attendent.
+- **Fusion** : les ajouts, suppressions et déplacements faits sur plusieurs appareils se combinent.
+  Si le même élément est modifié des deux côtés entre deux synchros, la modification la plus
+  récente l'emporte. Un élément supprimé d'un côté mais modifié de l'autre est gardé.
+- **Décocher une page** la retire de la synchro : chaque appareil en garde sa copie.
+  **Supprimer** une page synchronisée la supprime partout.
+- Un appareil qui rejoint une synchro existante perd ses pages d'exemple jamais modifiées.
+- La clé d'accès et la clé de chiffrement restent dans le navigateur de chaque appareil
+  (IndexedDB) ; le mot de passe de synchro n'est enregistré nulle part. **Sans lui, le fichier sur
+  GitHub est illisible**, mais chaque appareil garde ses pages.
+- **Déconnecter cet appareil** (même fenêtre) efface la clé d'accès de l'appareil ; ses pages restent.
+- Chaque synchro qui change quelque chose crée un commit dans le dépôt de données.
+- Le fond d'écran n'est pas synchronisé.
 
 ## Icônes des sites
 

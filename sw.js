@@ -2,13 +2,14 @@
  * Fichiers de l'appli : servis depuis le cache, mis à jour en arrière-plan (visible au rechargement suivant).
  * Icônes des sites : mises en cache seulement quand la page confirme qu'elles s'affichent. */
 
-const VERSION = '4';
+const VERSION = '5';
 const SHELL = `favoris-shell-${VERSION}`;
 const ICONS = 'favoris-icons';
 const FILES = [
   './',
   './index.html',
   './app.js',
+  './sync-core.js',
   './styles.css',
   './manifest.webmanifest',
   './icons/icon.svg',
@@ -16,6 +17,7 @@ const FILES = [
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
 ];
+const SHELL_URLS = new Set(FILES.map((f) => new URL(f, self.location.href).href));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -39,7 +41,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
 
   if (url.origin === self.location.origin) {
-    event.respondWith(fromShell(event, req));
+    // Seulement les fichiers de l'appli : toute autre requête (données, API…) va au réseau, sans cache.
+    if (req.mode === 'navigate' || SHELL_URLS.has(url.origin + url.pathname)) event.respondWith(fromShell(event, req));
     return;
   }
   if (req.destination === 'image') {

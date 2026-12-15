@@ -1,0 +1,266 @@
+/* Favoris — cœur de la synchronisation : chiffrement, échanges avec GitHub, fusion.
+ *
+ * Les pages synchronisées sont rangées, chiffrées, dans un seul fichier d'un dépôt GitHub privé.
+ * Le fichier ne contient qu'une enveloppe : paramètres de dérivation de clé, vecteur d'initialisation
+ * et données chiffrées (AES-GCM, clé tirée du mot de passe de synchro par PBKDF2-SHA-256).
+ * Rien ici ne touche à la page : ce module peut être testé seul (Node 20+ ou navigateur). */
+
+export const SYNC_FILE = 'favoris-sync.json';
+const KDF_ITERATIONS = 600000;
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+/* ---------- Base64 ---------- */
+
+export function toB64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+export function fromB64(s) {
+  return Uint8Array.from(atob(String(s).replace(/\s+/g, '')), (c) => c.charCodeAt(0));
+}
+
+/* ---------- Chiffrement ---------- */
+
+export function newKdf() {
+  return { name: 'PBKDF2', hash: 'SHA-256', iterations: KDF_ITERATIONS, salt: toB64(crypto.getRandomValues(new Uint8Array(16))) };
+}
+
+/** Clé AES-GCM non exportable tirée du mot de passe et des paramètres du fichier. */
+export async function keyFromPassphrase(passphrase, kdf) {
+  if (kdf?.name !== 'PBKDF2' || kdf.hash !== 'SHA-256' || !(kdf.iterations >= 100000)) {
+    throw new Error('fichier de synchro d’un format inconnu');
+  }
+  const material = await crypto.subtle.importKey('raw', enc.encode(passphrase), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: fromB64(kdf.salt), iterations: kdf.iterations },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+export async function seal(key, kdf, payload) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(payload))));
+  return { app: 'favoris-sync', v: 1, kdf, iv: toB64(iv), data: toB64(data) };
+}
+
+/** Déchiffre une enveloppe ; lève WrongKeyError si le mot de passe ne correspond pas. */
+export async function unseal(key, envelope) {
+  if (envelope?.app !== 'favoris-sync' || envelope.v !== 1) throw new Error('fichier de synchro d’un format inconnu');
+  let plain;
+  try {
+    plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(envelope.iv) }, key, fromB64(envelope.data));
+  } catch {
+    throw new WrongKeyError();
+  }
+  return JSON.parse(dec.decode(plain));
+}
+
+export class WrongKeyError extends Error {
+  constructor() { super('mot de passe de synchro incorrect'); this.name = 'WrongKeyError'; }
+}
+
+/* ---------- GitHub ---------- */
+
+/** « owner/nom », depuis « owner/nom » ou une adresse github.com ; '' si illisible. */
+export function parseRepo(input) {
+  const m = String(input || '').trim()
+    .replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '')
+    .match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)$/);
+  return m ? `${m[1]}/${m[2]}` : '';
+}
+
+export class GitHubError extends Error {
+  constructor(status, message) { super(message); this.name = 'GitHubError'; this.status = status; }
+}
+
+const githubMessage = (status) => ({
+  401: 'clé d’accès refusée par GitHub (invalide ou expirée)',
+  403: 'GitHub refuse l’accès (droits de la clé, ou trop de requêtes)',
+  404: 'dépôt introuvable, ou la clé d’accès n’y a pas accès',
+}[status] ?? `GitHub a répondu ${status}`);
+
+export function githubClient({ token, repo, api = 'https://api.github.com', fetchImpl = globalThis.fetch.bind(globalThis) }) {
+  const request = async (method, path, body) => {
+    let res;
+    try {
+      res = await fetchImpl(`${api}${path}`, {
+        method,
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch {
+      throw new GitHubError(0, 'GitHub injoignable (réseau)');
+    }
+    const json = await res.json().catch(() => null);
+    if (!res.ok) throw new GitHubError(res.status, githubMessage(res.status));
+    return json;
+  };
+  const filePath = `/repos/${repo}/contents/${SYNC_FILE}`;
+
+  return {
+    /** { private, canWrite } — 404 si le dépôt n'existe pas ou si la clé n'y a pas accès. */
+    async checkRepo() {
+      const r = await request('GET', `/repos/${repo}`);
+      return { private: r?.private === true, canWrite: r?.permissions ? !!(r.permissions.push || r.permissions.admin) : true };
+    },
+    /** null si le fichier n'existe pas encore, sinon { sha, envelope }. */
+    async read() {
+      let file;
+      try {
+        file = await request('GET', filePath);
+      } catch (err) {
+        if (err.status === 404) {
+          await this.checkRepo(); // distingue « pas de fichier » de « pas de dépôt »
+          return null;
+        }
+        throw err;
+      }
+      let content = file?.content ?? '';
+      if (!content && file?.size > 0) content = (await request('GET', `/repos/${repo}/git/blobs/${file.sha}`)).content;
+      return { sha: file.sha, envelope: JSON.parse(atob(content.replace(/\s+/g, ''))) };
+    },
+    /** Écrit le fichier ; lève GitHubError 409 si quelqu'un l'a modifié depuis `sha`. */
+    async write(envelope, sha) {
+      try {
+        const r = await request('PUT', filePath, {
+          message: 'Favoris : synchronisation',
+          content: btoa(JSON.stringify(envelope)),
+          ...(sha ? { sha } : {}),
+        });
+        return r.content.sha;
+      } catch (err) {
+        if (err.status === 409 || err.status === 422) throw new GitHubError(409, 'conflit');
+        throw err;
+      }
+    },
+  };
+}
+
+/* ---------- Documents synchronisés ----------
+ * doc = { pages: [page…], detached: { pageId: horodatage } }
+ * `detached` liste les pages retirées de la synchro : chaque appareil en garde sa copie locale. */
+
+export function cleanLink(l) {
+  const link = { id: l.id, url: l.url, title: l.title ?? '' };
+  if (l.icon) link.icon = l.icon;
+  return link;
+}
+
+export function cleanCard(c) {
+  return { id: c.id, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed, links: c.links.map(cleanLink) };
+}
+
+export function cleanPage(p) {
+  return { id: p.id, name: p.name, columnCount: p.columnCount, columns: p.columns.map((col) => col.map(cleanCard)) };
+}
+
+/** Texte stable d'un document, pour savoir si deux documents sont identiques. */
+export function canonical(doc) {
+  if (!doc) return '';
+  const detached = Object.entries(doc.detached ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify({ pages: (doc.pages ?? []).map(cleanPage), detached });
+}
+
+/* ---------- Fusion à trois versions ----------
+ * base = dernier état connu des deux côtés, local = cet appareil, remote = le fichier sur GitHub.
+ * Chaque page, carte et lien est comparé champ par champ à la base : un changement d'un seul côté
+ * est repris ; un changement des deux côtés est tranché par `preferLocal` (le côté modifié le plus
+ * récemment). Un élément supprimé d'un côté mais modifié de l'autre est gardé : on préfère un
+ * doublon à une perte. */
+
+const POSITION = new Set(['order', 'pos', 'col']);
+
+function flatten(doc) {
+  const P = new Map();
+  const C = new Map();
+  const L = new Map();
+  (doc?.pages ?? []).forEach((p, order) => {
+    P.set(p.id, { order, name: p.name, columnCount: p.columnCount });
+    p.columns.forEach((col, ci) => col.forEach((c, pos) => {
+      C.set(c.id, { page: p.id, col: ci, pos, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed });
+      c.links.forEach((l, lpos) => L.set(l.id, { card: c.id, pos: lpos, url: l.url, title: l.title ?? '', icon: l.icon ?? '' }));
+    }));
+  });
+  return { P, C, L };
+}
+
+const sameContent = (a, b) => Object.keys({ ...a, ...b }).every((k) => POSITION.has(k) || a[k] === b[k]);
+
+function mergeMap(base, local, remote, preferLocal) {
+  const out = new Map();
+  for (const id of new Set([...local.keys(), ...remote.keys()])) {
+    const b = base.get(id);
+    const l = local.get(id);
+    const r = remote.get(id);
+    if (l && r) {
+      if (!b) { out.set(id, preferLocal ? l : r); continue; }
+      const m = {};
+      for (const k of Object.keys({ ...l, ...r })) {
+        if (l[k] === r[k]) m[k] = l[k];
+        else if (l[k] === b[k]) m[k] = r[k];
+        else if (r[k] === b[k]) m[k] = l[k];
+        else m[k] = preferLocal ? l[k] : r[k];
+      }
+      out.set(id, m);
+    } else {
+      const only = l ?? r;
+      // Nouveau d'un côté, ou supprimé d'un côté mais modifié de l'autre : on le garde.
+      if (!b || !sameContent(only, b)) out.set(id, only);
+    }
+  }
+  return out;
+}
+
+const byPos = (key) => ([idA, a], [idB, b]) => a[key] - b[key] || (idA < idB ? -1 : idA > idB ? 1 : 0);
+
+function rebuild(P, C, L) {
+  const pages = [...P].sort(byPos('order')).map(([id, p]) => ({
+    id, name: p.name, columnCount: p.columnCount, columns: Array.from({ length: p.columnCount }, () => []),
+  }));
+  const pageById = new Map(pages.map((p) => [p.id, p]));
+  const cards = new Map();
+  for (const [id, c] of [...C].sort(byPos('pos'))) {
+    const page = pageById.get(c.page);
+    if (!page) continue;
+    const card = { id, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: c.collapsed, links: [] };
+    page.columns[Math.min(c.col, page.columnCount - 1)].push(card);
+    cards.set(id, card);
+  }
+  for (const [id, l] of [...L].sort(byPos('pos'))) {
+    cards.get(l.card)?.links.push(cleanLink({ id, url: l.url, title: l.title, icon: l.icon }));
+  }
+  return pages;
+}
+
+const detachedMap = (doc) => new Map(Object.entries(doc?.detached ?? {}).map(([id, at]) => [id, { at }]));
+
+export function mergeDocs(base, local, remote, preferLocal) {
+  const fb = flatten(base);
+  const fl = flatten(local);
+  const fr = flatten(remote);
+  const P = mergeMap(fb.P, fl.P, fr.P, preferLocal);
+  const C = mergeMap(fb.C, fl.C, fr.C, preferLocal);
+  const L = mergeMap(fb.L, fl.L, fr.L, preferLocal);
+  const D = mergeMap(detachedMap(base), detachedMap(local), detachedMap(remote), preferLocal);
+
+  // Un lien gardé dont la carte a disparu fait revenir la carte, et une carte gardée sa page.
+  const revive = (id, ...maps) => maps.map((m) => m.get(id)).find(Boolean);
+  for (const l of L.values()) if (!C.has(l.card)) { const c = revive(l.card, fl.C, fr.C, fb.C); if (c) C.set(l.card, c); }
+  for (const c of C.values()) if (!P.has(c.page)) { const p = revive(c.page, fl.P, fr.P, fb.P); if (p) P.set(c.page, p); }
+  for (const id of D.keys()) P.delete(id);
+
+  return { pages: rebuild(P, C, L), detached: Object.fromEntries([...D].map(([id, v]) => [id, v.at])) };
+}

@@ -1,5 +1,10 @@
 /* Favoris — des cartes de liens, hors ligne, sans dépendance.
- * Les données restent sur l'appareil (localStorage). Export / import en fichier pour les sauvegardes. */
+ * Les données restent sur l'appareil (localStorage). Export / import en fichier pour les sauvegardes.
+ * Synchronisation facultative, page par page, chiffrée, via un dépôt GitHub privé (sync-core.js). */
+
+import {
+  canonical, cleanPage, githubClient, keyFromPassphrase, mergeDocs, newKdf, parseRepo, seal, unseal, WrongKeyError,
+} from './sync-core.js';
 
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
@@ -23,6 +28,7 @@ const I = {
   theme: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   upload: '<svg viewBox="0 0 24 24"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>',
+  cloud: '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.1 9.6 4.2 4.2 0 0 0 7 18z"/></svg>',
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
 };
 
@@ -139,7 +145,9 @@ function normalize(raw) {
       if (!Array.isArray(col)) return;
       for (const c of col) if (c && typeof c === 'object') columns[Math.min(i, columnCount - 1)].push(normCard(c));
     });
-    return { id: p.id, name: typeof p.name === 'string' && p.name.trim() ? p.name : 'Page', columnCount, columns };
+    const page = { id: p.id, name: typeof p.name === 'string' && p.name.trim() ? p.name : 'Page', columnCount, columns };
+    if (p.sync === true) page.sync = true;
+    return page;
   });
   if (!pages.length) pages.push(newPage('Perso'));
   const seen = new Set();
@@ -171,6 +179,7 @@ function load() {
 }
 
 let persistAsked = false;
+let applyingRemote = false; // vrai pendant qu'on applique des changements venus de la synchro
 let saveTimer = 0;
 
 function save() {
@@ -181,6 +190,7 @@ function save() {
   } catch (err) {
     toast(`Enregistrement impossible : ${err.message}`);
   }
+  if (!applyingRemote) localChanged();
   if (!persistAsked) {
     persistAsked = true;
     navigator.storage?.persist?.().catch(() => {});
@@ -338,7 +348,9 @@ function updateThemeColor() {
 
 function renderTabs() {
   const tabs = state.pages.map((p) =>
-    h('button', { type: 'button', class: 'tab' + (p.id === state.activePage ? ' active' : ''), 'data-page': p.id }, p.name));
+    h('button', { type: 'button', class: 'tab' + (p.id === state.activePage ? ' active' : ''), 'data-page': p.id },
+      p.name,
+      p.sync && syncReady() ? h('span', { class: 'tab-sync', title: 'Page synchronisée', html: I.cloud }) : null));
   tabs.push(h('button', { type: 'button', class: 'tab tab-add', title: 'Nouvelle page', 'aria-label': 'Nouvelle page', html: I.plus }));
   tabsEl.replaceChildren(...tabs);
   tabsEl.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -469,6 +481,7 @@ function openMainMenu(anchor) {
     '-',
     { label: `Thème ${THEME_LABEL[state.settings.theme]}`, icon: I.theme, hint: 'changer', fn: cycleTheme },
     { label: 'Fond d’écran…', icon: I.image, fn: wallpaperDialog },
+    { label: 'Synchronisation…', icon: I.cloud, hint: syncHint(), fn: syncDialog },
     '-',
     { label: 'Exporter une sauvegarde', icon: I.download, hint: '.json', fn: exportJson },
     { label: 'Exporter pour un navigateur', icon: I.download, hint: '.html', fn: exportHtml },
@@ -488,7 +501,7 @@ function cycleTheme() {
 
 const dlg = $('#dlg');
 
-function openDialog({ title, body, actions = [], sheet = false, onClose }) {
+function openDialog({ title, body, actions = [], sheet = false, onClose, syncSafe = false }) {
   closeMenu();
   const submit = actions.find((a) => a.submit);
   const form = h('form', { class: 'dlg-form', novalidate: true },
@@ -510,6 +523,7 @@ function openDialog({ title, body, actions = [], sheet = false, onClose }) {
   });
   if (dlg.open) dlg.close();
   dlg.className = sheet ? 'sheet' : '';
+  dlg.syncSafe = syncSafe; // sinon la synchro attend la fermeture pour ne pas écraser une saisie
   dlg.replaceChildren(form);
   dlg.onclose = () => { dlg.onclose = null; onClose?.(); };
   dlg.showModal();
@@ -727,6 +741,10 @@ function pageDialog(page) {
     field('Colonnes', segmented([1, 2, 3, 4, 5, 6].map((n) => [n, String(n)]), cols, (v) => { cols = v; }),
       'Sur un écran étroit, les colonnes passent les unes sous les autres.'),
   ];
+  const syncIn = h('input', { type: 'checkbox', checked: !!page?.sync });
+  if (syncReady()) {
+    body.push(h('label', { class: 'check' }, syncIn, 'Synchroniser cette page avec mes autres appareils'));
+  }
   if (page && state.pages.length > 1) {
     body.push(field('Position', h('div', { class: 'row' },
       h('button', { type: 'button', class: 'btn', onclick: () => movePage(page, -1) }, '← Vers la gauche'),
@@ -744,14 +762,16 @@ function pageDialog(page) {
         submit: true,
         fn: () => {
           const name = nameIn.value.trim() || 'Page';
+          let target = page;
           if (page) {
             page.name = name;
             setColumnCount(page, cols);
           } else {
-            const p = newPage(name, cols);
-            state.pages.push(p);
-            state.activePage = p.id;
+            target = newPage(name, cols);
+            state.pages.push(target);
+            state.activePage = target.id;
           }
+          if (syncReady()) setPageSync(target, syncIn.checked);
           save();
           render();
         },
@@ -1374,6 +1394,7 @@ function summary(pages) {
 
 function freshIds(page) {
   page.id = uid();
+  delete page.sync;
   for (const card of page.columns.flat()) {
     card.id = uid();
     for (const link of card.links) link.id = uid();
@@ -1692,6 +1713,7 @@ function wallpaperDialog() {
   openDialog({
     title: 'Fond d’écran',
     sheet: true,
+    syncSafe: true,
     body: [
       field('Fond', segmented([['none', 'Aucun'], ['color', 'Couleur'], ['image', 'Image']], mode, choose)),
       colorPart,
@@ -1702,6 +1724,383 @@ function wallpaperDialog() {
   if (mode === 'image') showPreview();
 }
 
+/* ---------- Synchronisation ----------
+ * Facultative, page par page. Dans localStorage : le dépôt, les paramètres de la clé et le dernier
+ * état commun (pour la fusion). Dans IndexedDB : la clé d'accès GitHub et la clé de chiffrement,
+ * non exportable. Le mot de passe de synchro n'est jamais enregistré. */
+
+const SYNC_META_KEY = 'favoris:sync';
+const SYNC_BASE_KEY = 'favoris:sync-base';
+const CHANGED_AT_KEY = 'favoris:changed-at';
+const SYNC_INTERVAL = 5 * 60 * 1000;
+// Réservé aux tests en local : un faux GitHub servi par la même origine. Ignoré en ligne.
+const GITHUB_API = (['localhost', '127.0.0.1'].includes(location.hostname) && localStorage.getItem('favoris:sync-api')) || 'https://api.github.com';
+
+const readJson = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } };
+let syncMeta = readJson(SYNC_META_KEY, null); // { repo, kdf, detached, lastAt, error }
+let syncSecrets = null; // { token, key }, chargés depuis IndexedDB
+let syncBusy = null;
+let syncTimer = 0;
+let syncTimerLocalOnly = true;
+let syncAgain = false;
+let syncLoopStarted = false;
+let refreshSyncDialog = null;
+let localChangedAt = Number(localStorage.getItem(CHANGED_AT_KEY)) || 0;
+
+const syncReady = () => !!(syncMeta?.repo && syncSecrets);
+const saveSyncMeta = () => { if (syncMeta) localStorage.setItem(SYNC_META_KEY, JSON.stringify(syncMeta)); };
+const dialogHoldsData = () => dlg.open && !dlg.syncSafe;
+
+function idb(mode, fn) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('favoris', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('kv');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction('kv', mode);
+      const req = fn(tx.objectStore('kv'));
+      tx.oncomplete = () => { db.close(); resolve(req.result); };
+      tx.onerror = tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+  });
+}
+const secretsGet = () => idb('readonly', (store) => store.get('sync-secrets'));
+const secretsSet = (value) => idb('readwrite', (store) => store.put(value, 'sync-secrets'));
+const secretsDelete = () => idb('readwrite', (store) => store.delete('sync-secrets'));
+
+function localChanged() {
+  localChangedAt = Date.now();
+  localStorage.setItem(CHANGED_AT_KEY, String(localChangedAt));
+  scheduleSync(3000, true);
+}
+
+function scheduleSync(delay, localOnly = false) {
+  if (!syncReady()) return;
+  syncTimerLocalOnly = syncTimer ? syncTimerLocalOnly && localOnly : localOnly;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    syncTimer = 0;
+    syncNow({ localOnly: syncTimerLocalOnly });
+  }, delay);
+}
+
+function setPageSync(page, on) {
+  syncMeta.detached ??= {};
+  if (on) {
+    page.sync = true;
+    delete syncMeta.detached[page.id];
+  } else if (page.sync) {
+    delete page.sync;
+    syncMeta.detached[page.id] = Date.now(); // les autres appareils gardent leur copie
+  }
+  saveSyncMeta();
+}
+
+/** Les pages synchronisées de cet appareil ; `adopt` : pages locales déjà présentes sur GitHub. */
+function localSyncDoc(adopt = new Set()) {
+  const detached = syncMeta.detached ?? {};
+  return {
+    pages: state.pages.filter((p) => p.sync || (adopt.has(p.id) && !(p.id in detached))).map(cleanPage),
+    detached: { ...detached },
+  };
+}
+
+function applyMerged(merged) {
+  const incoming = new Set(merged.pages.map((p) => p.id));
+  const queue = [...merged.pages];
+  const result = [];
+  for (const p of state.pages) {
+    if (!p.sync && !incoming.has(p.id)) { result.push(p); continue; } // page restée locale
+    if (p.id in merged.detached) { delete p.sync; result.push(p); continue; } // retirée de la synchro : on garde la copie
+    // Emplacement d'une page synchronisée : on y met la suivante dans l'ordre commun.
+    const next = queue.shift();
+    if (next) result.push({ ...structuredClone(next), sync: true });
+  }
+  for (const next of queue) result.push({ ...structuredClone(next), sync: true });
+  // Une page locale ne doit pas réutiliser l'identifiant d'une carte ou d'un lien synchronisé.
+  const syncedIds = new Set(merged.pages.flatMap((p) => p.columns.flat().flatMap((c) => [c.id, ...c.links.map((l) => l.id)])));
+  for (const p of result) {
+    if (p.sync) continue;
+    for (const c of p.columns.flat()) {
+      if (syncedIds.has(c.id)) c.id = uid();
+      for (const l of c.links) if (syncedIds.has(l.id)) l.id = uid();
+    }
+  }
+  applyingRemote = true;
+  try {
+    state = normalize({ ...state, pages: result.length ? result : [newPage('Perso')] });
+    save();
+  } finally {
+    applyingRemote = false;
+  }
+  render();
+}
+
+async function runSync(localOnly) {
+  const client = githubClient({ token: syncSecrets.token, repo: syncMeta.repo, api: GITHUB_API });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const base = readJson(SYNC_BASE_KEY, null); // { sha, doc } : dernier état commun
+    if (localOnly && base && canonical(localSyncDoc()) === canonical(base.doc)) return false; // rien à envoyer
+    const remote = await client.read();
+    if (remote && remote.envelope?.kdf?.salt !== syncMeta.kdf.salt) {
+      throw new Error('le mot de passe de synchro a été changé depuis un autre appareil : reconnecte celui-ci');
+    }
+    const remoteDoc = remote ? await unseal(syncSecrets.key, remote.envelope) : null;
+    if (drag || dialogHoldsData()) { scheduleSync(4000); return false; } // une modification est en cours : plus tard
+    const local = localSyncDoc(new Set(remoteDoc?.pages.map((p) => p.id)));
+    let merged = local;
+    if (remoteDoc && !(base && remote.sha === base.sha)) {
+      merged = mergeDocs(base?.doc ?? null, local, remoteDoc, localChangedAt > (remoteDoc.updatedAt ?? 0));
+    }
+    if (syncMeta.firstPull && merged.pages.length) {
+      // Appareil qui rejoint une synchro existante : ses pages d'exemple jamais modifiées s'effacent.
+      state.pages = state.pages.filter((p) => p.sync || !isUntouchedExample(p));
+      delete syncMeta.firstPull;
+      applyMerged(merged);
+    } else if (canonical(merged) !== canonical(local)) {
+      applyMerged(merged);
+    }
+    syncMeta.detached = merged.detached;
+    saveSyncMeta();
+    let sha = remote?.sha ?? null;
+    if (!remoteDoc || canonical(merged) !== canonical(remoteDoc)) {
+      const envelope = await seal(syncSecrets.key, syncMeta.kdf, { ...merged, updatedAt: Date.now() });
+      try {
+        sha = await client.write(envelope, sha);
+      } catch (err) {
+        if (err.status === 409) continue; // modifié entre-temps par un autre appareil : on refusionne
+        throw err;
+      }
+    }
+    localStorage.setItem(SYNC_BASE_KEY, JSON.stringify({ sha, doc: merged }));
+    return true;
+  }
+  throw new Error('le fichier change trop vite sur GitHub, nouvel essai plus tard');
+}
+
+function setSyncState(patch) {
+  if (!syncMeta) return;
+  const before = syncMeta.error;
+  Object.assign(syncMeta, patch);
+  saveSyncMeta();
+  if (patch.error && patch.error !== before && !patch.offline) toast(`Synchronisation : ${patch.error}`);
+  refreshSyncDialog?.();
+}
+
+async function syncNow({ localOnly = false, manual = false } = {}) {
+  if (!syncReady()) return;
+  if (syncBusy) { syncAgain = true; return syncBusy; }
+  if (!navigator.onLine) {
+    setSyncState({ error: 'hors ligne, la synchro reprendra au retour du réseau', offline: true });
+    return;
+  }
+  if (drag || dialogHoldsData()) { scheduleSync(4000, localOnly); return; }
+  syncBusy = runSync(localOnly)
+    .then((ran) => setSyncState(ran ? { lastAt: Date.now(), error: '', offline: false } : { error: '', offline: false }))
+    .catch((err) => {
+      const message = err instanceof WrongKeyError ? 'mot de passe de synchro incorrect : reconnecte cet appareil' : err.message;
+      const repeated = syncMeta?.error === message; // déjà signalé : on ne le redit que sur demande
+      setSyncState({ error: message, offline: false });
+      if (manual && repeated) toast(`Synchronisation impossible : ${message}`);
+    })
+    .finally(() => {
+      syncBusy = null;
+      refreshSyncDialog?.();
+      if (syncAgain) { syncAgain = false; scheduleSync(1000); }
+    });
+  refreshSyncDialog?.();
+  return syncBusy;
+}
+
+function startSyncLoop() {
+  if (syncLoopStarted) return;
+  syncLoopStarted = true;
+  setInterval(() => { if (!document.hidden) syncNow(); }, SYNC_INTERVAL);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) syncNow();
+    else if (syncTimer) { clearTimeout(syncTimer); syncTimer = 0; syncNow({ localOnly: true }); } // avant de quitter
+  });
+  window.addEventListener('online', () => syncNow());
+}
+
+async function startSync() {
+  if (!syncMeta?.repo) return;
+  syncSecrets = await secretsGet().catch(() => null);
+  if (!syncSecrets?.token || !syncSecrets?.key) {
+    syncSecrets = null;
+    setSyncState({ error: 'cet appareil doit être reconnecté (menu ⋮ → Synchronisation…)' });
+    return;
+  }
+  renderTabs();
+  startSyncLoop();
+  syncNow();
+}
+
+async function connectSync(repo, token, passphrase, confirmation) {
+  const client = githubClient({ token, repo, api: GITHUB_API });
+  const info = await client.checkRepo();
+  if (!info.private) throw new Error('ce dépôt est public : utilise un dépôt privé');
+  if (!info.canWrite) throw new Error('ce compte ne peut pas écrire dans ce dépôt');
+  const remote = await client.read();
+  let kdf;
+  let key;
+  if (remote) {
+    kdf = remote.envelope.kdf;
+    key = await keyFromPassphrase(passphrase, kdf);
+    await unseal(key, remote.envelope); // lève WrongKeyError si le mot de passe ne correspond pas
+  } else {
+    if (confirmation === null) return { needConfirm: true };
+    if (confirmation !== passphrase) throw new Error('les deux mots de passe ne sont pas identiques');
+    kdf = newKdf();
+    key = await keyFromPassphrase(passphrase, kdf);
+  }
+  await secretsSet({ token, key });
+  syncSecrets = { token, key };
+  syncMeta = { repo, kdf, detached: {}, lastAt: 0, error: '', ...(remote ? { firstPull: true } : {}) };
+  saveSyncMeta();
+  localStorage.removeItem(SYNC_BASE_KEY);
+  return { needConfirm: false, existing: !!remote };
+}
+
+async function disconnectSync() {
+  clearTimeout(syncTimer);
+  syncTimer = 0;
+  await secretsDelete().catch(() => {});
+  syncSecrets = null;
+  syncMeta = null;
+  localStorage.removeItem(SYNC_META_KEY);
+  localStorage.removeItem(SYNC_BASE_KEY);
+  for (const p of state.pages) delete p.sync;
+  save();
+  render();
+}
+
+const clock = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+function syncHint() {
+  if (!syncMeta?.repo) return 'désactivée';
+  if (!syncSecrets) return 'à reconnecter';
+  if (syncMeta.error) return syncMeta.offline ? 'hors ligne' : 'erreur';
+  return syncMeta.lastAt ? `à jour ${clock(syncMeta.lastAt)}` : 'en attente';
+}
+
+function syncStatusText() {
+  if (syncBusy) return 'Synchronisation en cours…';
+  if (syncMeta?.error) return `⚠ ${syncMeta.error[0].toUpperCase()}${syncMeta.error.slice(1)}.`;
+  if (syncMeta?.lastAt) return `Dernière synchronisation à ${clock(syncMeta.lastAt)}.`;
+  return 'Pas encore synchronisé.';
+}
+
+function syncDialog() {
+  if (!syncReady()) { syncSetupDialog(); return; }
+  const status = h('p', { class: 'sync-status' });
+  const list = h('div', { class: 'sync-pages' });
+  const paint = () => {
+    status.textContent = syncStatusText();
+    status.classList.toggle('error', !!syncMeta?.error);
+    list.replaceChildren(...state.pages.map((p) => {
+      const box = h('input', { type: 'checkbox', checked: !!p.sync });
+      box.addEventListener('change', () => {
+        const page = findPage(p.id);
+        if (!page) return;
+        setPageSync(page, box.checked);
+        save();
+        renderTabs();
+      });
+      return h('label', { class: 'check' }, box, p.name);
+    }));
+  };
+  paint();
+  refreshSyncDialog = paint;
+  openDialog({
+    title: 'Synchronisation',
+    sheet: true,
+    syncSafe: true,
+    body: [
+      status,
+      field('Pages synchronisées', list, 'Les pages non cochées restent uniquement sur cet appareil.'),
+      h('p', { class: 'field-hint' }, `Dépôt ${syncMeta.repo} · contenu chiffré avec ton mot de passe de synchro.`),
+    ],
+    actions: [
+      { label: 'Déconnecter cet appareil', kind: 'danger', fn: () => { disconnectSync().then(() => toast('Synchronisation désactivée sur cet appareil. Tes pages restent ici.')); } },
+      { label: 'Synchroniser', fn: () => { syncNow({ manual: true }); return false; } },
+      { label: 'OK', kind: 'primary', submit: true },
+    ],
+    onClose: () => { refreshSyncDialog = null; },
+  });
+}
+
+function syncSetupDialog() {
+  const input = (attrs) => h('input', { autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', ...attrs });
+  const repoIn = input({ type: 'text', placeholder: 'compte/depot-prive', value: syncMeta?.repo ?? '' });
+  const tokenIn = input({ type: 'password', placeholder: 'github_pat_…' });
+  const passIn = input({ type: 'password', autocomplete: 'new-password', placeholder: 'Une phrase de plusieurs mots' });
+  const confirmIn = input({ type: 'password', autocomplete: 'new-password' });
+  const confirmField = field('Confirme le mot de passe de synchro', confirmIn,
+    'Premier appareil : ce mot de passe chiffre tes pages. Sans lui, personne ne peut les relire, toi compris.');
+  confirmField.hidden = true;
+  const message = h('p', { class: 'field-error', hidden: true });
+  const say = (text) => { message.textContent = text; message.hidden = false; };
+  let busy = false;
+
+  openDialog({
+    title: 'Activer la synchronisation',
+    sheet: true,
+    syncSafe: true,
+    body: [
+      h('p', { class: 'field-hint' }, 'Les pages que tu choisiras sont chiffrées sur cet appareil, puis rangées dans un dépôt GitHub privé. La clé d’accès et le mot de passe ne quittent pas tes appareils.'),
+      field('Dépôt GitHub privé', repoIn, 'Sous la forme compte/nom-du-dépôt.'),
+      field('Clé d’accès GitHub', tokenIn, 'Fine-grained token limité à ce dépôt, avec le droit « Contents : Read and write ».'),
+      field('Mot de passe de synchro', passIn, 'Le même sur tous tes appareils. Il n’est enregistré nulle part.'),
+      confirmField,
+      message,
+    ],
+    actions: [
+      { label: 'Annuler' },
+      {
+        label: 'Connecter',
+        kind: 'primary',
+        submit: true,
+        fn: () => {
+          if (busy) return false;
+          const repo = parseRepo(repoIn.value);
+          const token = tokenIn.value.trim();
+          if (!repo) { say('Indique le dépôt sous la forme compte/nom-du-dépôt.'); return false; }
+          if (!token) { say('Colle la clé d’accès GitHub.'); return false; }
+          if (passIn.value.length < 8) { say('Le mot de passe de synchro doit faire au moins 8 caractères.'); return false; }
+          busy = true;
+          message.hidden = true;
+          const button = dlg.querySelector('button[type=submit]');
+          button.disabled = true;
+          button.textContent = 'Connexion…';
+          connectSync(repo, token, passIn.value, confirmField.hidden ? null : confirmIn.value)
+            .then((r) => {
+              if (r.needConfirm) {
+                confirmField.hidden = false;
+                confirmIn.focus();
+                say('Ce dépôt est encore vide : confirme le mot de passe pour démarrer.');
+                return;
+              }
+              dlg.close();
+              startSyncLoop();
+              renderTabs();
+              toast(r.existing ? 'Synchronisation activée : récupération de tes pages…' : 'Synchronisation activée : coche les pages à synchroniser.');
+              syncNow({ manual: true }).then(() => syncDialog());
+            })
+            .catch((err) => say(err instanceof WrongKeyError ? 'Mot de passe de synchro incorrect pour ce dépôt.' : `Connexion impossible : ${err.message}.`))
+            .finally(() => {
+              busy = false;
+              button.disabled = false;
+              button.textContent = 'Connecter';
+            });
+          return false;
+        },
+      },
+    ],
+  });
+}
+
 /* ---------- Démarrage ---------- */
 
 window.addEventListener('storage', (e) => {
@@ -1709,6 +2108,7 @@ window.addEventListener('storage', (e) => {
     state = load();
     render();
   }
+  if (e.key === SYNC_META_KEY) syncMeta = readJson(SYNC_META_KEY, null);
   if (e.key === WALL_KEY) {
     wallpaper = loadWallpaper();
     forgetWallpaperFile();
@@ -1788,3 +2188,4 @@ function handleShare() {
 render();
 applyWallpaper();
 handleShare();
+startSync();

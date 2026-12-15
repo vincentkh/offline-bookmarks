@@ -1,0 +1,1521 @@
+/* Favoris — des cartes de liens, hors ligne, sans dépendance.
+ * Les données restent sur l'appareil (localStorage). Export / import en fichier pour les sauvegardes. */
+
+const KEY = 'favoris:data';
+const ICON_KEY = 'favoris:icons';
+const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
+const LONG_PRESS_MS = 280;
+const TOUCH_TOLERANCE = 10;
+const MOUSE_TOLERANCE = 5;
+const SCROLL_EDGE = 64;
+const TAB_HOVER_MS = 450;
+
+const I = {
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  dots: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="19" cy="12" r="1.6" fill="currentColor"/></svg>',
+  chevron: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  sliders: '<svg viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
+  page: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18"/></svg>',
+  columns: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M15 4v16"/></svg>',
+  card: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>',
+  theme: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
+  download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
+  upload: '<svg viewBox="0 0 24 24"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>',
+};
+
+/* ---------- Outils ---------- */
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const uid = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+const clamp = (v, [min, max], fallback) =>
+  v === null || v === '' || !Number.isFinite(+v) ? fallback : Math.min(max, Math.max(min, Math.round(+v)));
+const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'style') for (const [p, val] of Object.entries(v)) el.style.setProperty(p, String(val));
+      else if (k === 'html') el.innerHTML = v; // uniquement pour les icônes SVG ci-dessus
+      else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+  }
+  for (const c of children.flat(Infinity)) {
+    if (c != null && c !== false) el.append(c instanceof Node ? c : String(c));
+  }
+  return el;
+}
+
+function hostOf(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; }
+}
+const displayTitle = (link) => link.title || hostOf(link.url) || link.url;
+const safeHref = (url) => (/^\s*(javascript|data|vbscript):/i.test(url) ? '#' : url);
+
+function normalizeUrl(input) {
+  const s = String(input || '').trim();
+  if (!s || /\s/.test(s)) return '';
+  let candidate = s;
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s) && !/^(mailto|tel|file|about|data|javascript):/i.test(s)) {
+    if (!/^(localhost|[\p{L}\p{N}_-]+(\.[\p{L}\p{N}_-]+)+|\[[0-9a-f:]+\])(:\d+)?([/?#]|$)/iu.test(s)) return '';
+    candidate = 'https://' + s;
+  }
+  try { new URL(candidate); return candidate; } catch { return ''; }
+}
+
+/* ---------- Données ---------- */
+
+function newLink(url, title = '', icon = '') {
+  const link = { id: uid(), url, title };
+  if (icon) link.icon = icon;
+  return link;
+}
+
+function newCard(title, template) {
+  return {
+    id: uid(),
+    title,
+    view: template?.view ?? 'list',
+    iconSize: template?.iconSize ?? 18,
+    textSize: template?.textSize ?? 14,
+    collapsed: false,
+    links: [],
+  };
+}
+
+function newPage(name, columnCount = 3) {
+  const n = clamp(columnCount, LIMITS.cols, 3);
+  return { id: uid(), name, columnCount: n, columns: Array.from({ length: n }, () => []) };
+}
+
+function defaultState() {
+  const perso = newPage('Perso', 3);
+  const pro = newPage('Pro', 3);
+  const start = newCard('Pour commencer');
+  start.links.push(
+    newLink('https://fr.wikipedia.org/', 'Wikipédia'),
+    newLink('https://www.openstreetmap.org/', 'OpenStreetMap'),
+    newLink('https://github.com/', 'GitHub'),
+  );
+  perso.columns[0].push(start);
+  pro.columns[0].push(newCard('Outils'));
+  return { app: 'favoris', version: 1, settings: { theme: 'auto' }, activePage: perso.id, pages: [perso, pro] };
+}
+
+function normLink(l) {
+  if (!l || typeof l.url !== 'string' || !l.url.trim()) return null;
+  const link = { id: l.id, url: l.url.trim(), title: typeof l.title === 'string' ? l.title : '' };
+  if (typeof l.icon === 'string' && l.icon.trim()) link.icon = l.icon.trim();
+  return link;
+}
+
+function normCard(c) {
+  return {
+    id: c.id,
+    title: typeof c.title === 'string' ? c.title : 'Sans titre',
+    view: c.view === 'grid' ? 'grid' : 'list',
+    iconSize: clamp(c.iconSize, LIMITS.icon, 18),
+    textSize: clamp(c.textSize, LIMITS.text, 14),
+    collapsed: !!c.collapsed,
+    links: (Array.isArray(c.links) ? c.links : []).map(normLink).filter(Boolean),
+  };
+}
+
+/** Valide et répare des données (stockage ou fichier importé). */
+function normalize(raw) {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.pages)) {
+    throw new Error('ce fichier n’est pas une sauvegarde de Favoris');
+  }
+  const pages = raw.pages.filter((p) => p && typeof p === 'object').map((p) => {
+    const columnCount = clamp(p.columnCount ?? (Array.isArray(p.columns) ? p.columns.length : 3), LIMITS.cols, 3);
+    const columns = Array.from({ length: columnCount }, () => []);
+    (Array.isArray(p.columns) ? p.columns : []).forEach((col, i) => {
+      if (!Array.isArray(col)) return;
+      for (const c of col) if (c && typeof c === 'object') columns[Math.min(i, columnCount - 1)].push(normCard(c));
+    });
+    return { id: p.id, name: typeof p.name === 'string' && p.name.trim() ? p.name : 'Page', columnCount, columns };
+  });
+  if (!pages.length) pages.push(newPage('Perso'));
+  const seen = new Set();
+  const fixId = (o) => {
+    if (typeof o.id !== 'string' || !o.id || seen.has(o.id)) o.id = uid();
+    seen.add(o.id);
+  };
+  for (const p of pages) {
+    fixId(p);
+    for (const c of p.columns.flat()) { fixId(c); c.links.forEach(fixId); }
+  }
+  const theme = ['auto', 'light', 'dark'].includes(raw.settings?.theme) ? raw.settings.theme : 'auto';
+  const activePage = pages.some((p) => p.id === raw.activePage) ? raw.activePage : pages[0].id;
+  return { app: 'favoris', version: 1, settings: { theme }, activePage, pages };
+}
+
+function load() {
+  const raw = localStorage.getItem(KEY);
+  if (raw) {
+    try {
+      return normalize(JSON.parse(raw));
+    } catch (err) {
+      // On garde une copie des données illisibles plutôt que de les écraser.
+      localStorage.setItem(`${KEY}:illisible-${Date.now()}`, raw);
+      console.warn('Favoris : données illisibles, copie conservée', err);
+    }
+  }
+  return defaultState();
+}
+
+let persistAsked = false;
+let saveTimer = 0;
+
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = 0;
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state));
+  } catch (err) {
+    toast(`Enregistrement impossible : ${err.message}`);
+  }
+  if (!persistAsked) {
+    persistAsked = true;
+    navigator.storage?.persist?.().catch(() => {});
+  }
+}
+
+function saveSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 250);
+}
+
+function flushSave() {
+  if (saveTimer) save();
+}
+
+let state = load();
+let editing = false;
+
+const currentPage = () => state.pages.find((p) => p.id === state.activePage) ?? state.pages[0];
+const findPage = (id) => state.pages.find((p) => p.id === id);
+
+function findCard(cardId) {
+  for (const page of state.pages) {
+    for (const [ci, col] of page.columns.entries()) {
+      const index = col.findIndex((c) => c.id === cardId);
+      if (index >= 0) return { page, col, ci, index, card: col[index] };
+    }
+  }
+  return null;
+}
+
+function findLink(linkId) {
+  for (const page of state.pages) {
+    for (const card of page.columns.flat()) {
+      const index = card.links.findIndex((l) => l.id === linkId);
+      if (index >= 0) return { page, card, index, link: card.links[index] };
+    }
+  }
+  return null;
+}
+
+const columnWeight = (col) => col.reduce((n, c) => n + 2 + (c.collapsed ? 0 : c.links.length), 0);
+const lightestColumn = (page) => page.columns.reduce((a, b) => (columnWeight(b) < columnWeight(a) ? b : a));
+
+function setColumnCount(page, n) {
+  n = clamp(n, LIMITS.cols, page.columnCount);
+  if (n === page.columnCount) return;
+  if (n > page.columnCount) {
+    while (page.columns.length < n) page.columns.push([]);
+  } else {
+    const extra = page.columns.splice(n).flat();
+    for (const card of extra) lightestColumn(page).push(card);
+  }
+  page.columnCount = n;
+}
+
+function withUndo(message, mutate) {
+  const before = JSON.stringify(state);
+  mutate();
+  save();
+  render();
+  toast(message, { label: 'Annuler', fn: () => { state = JSON.parse(before); save(); render(); } });
+}
+
+/* ---------- Icônes des sites ---------- */
+
+let iconMap = (() => {
+  try { return JSON.parse(localStorage.getItem(ICON_KEY)) || {}; } catch { return {}; }
+})();
+let iconSaveTimer = 0;
+const iconsSentToWorker = new Set();
+
+function rememberIcon(host, src) {
+  if (iconMap[host] === src) return;
+  iconMap[host] = src;
+  clearTimeout(iconSaveTimer);
+  iconSaveTimer = setTimeout(() => {
+    try { localStorage.setItem(ICON_KEY, JSON.stringify(iconMap)); } catch { /* cache facultatif */ }
+  }, 500);
+}
+
+function iconCandidates(link) {
+  const list = [];
+  if (link.icon) list.push(link.icon);
+  let u;
+  try { u = new URL(link.url); } catch { return list; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return list;
+  const known = iconMap[u.host];
+  if (known && !list.includes(known)) list.push(known);
+  for (const path of ['/apple-touch-icon.png', '/favicon.ico']) {
+    const src = u.origin + path;
+    if (!list.includes(src)) list.push(src);
+  }
+  return list;
+}
+
+function letterIcon(link) {
+  const name = displayTitle(link);
+  const ch = (name.match(/[\p{L}\p{N}]/u)?.[0] ?? '?').toUpperCase();
+  const seed = hostOf(link.url) || name;
+  let hash = 7;
+  for (const c of seed) hash = (hash * 31 + c.codePointAt(0)) >>> 0;
+  return h('span', { class: 'ico letter', style: { '--hue': hash % 360 }, 'aria-hidden': 'true' }, ch);
+}
+
+function iconFor(link) {
+  const candidates = iconCandidates(link);
+  if (!candidates.length) return letterIcon(link);
+  let host = '';
+  try { host = new URL(link.url).host; } catch { /* pas d'hôte */ }
+  const img = h('img', { class: 'ico', alt: '', draggable: 'false', decoding: 'async', referrerpolicy: 'no-referrer' });
+  let i = 0;
+  const next = () => {
+    i += 1;
+    if (i < candidates.length) img.src = candidates[i];
+    else img.replaceWith(letterIcon(link));
+  };
+  img.addEventListener('error', next);
+  img.addEventListener('load', () => {
+    if (img.naturalWidth < 2) { next(); return; }
+    const src = candidates[i];
+    if (host && src !== link.icon) rememberIcon(host, src);
+    const worker = navigator.serviceWorker?.controller;
+    if (worker && !iconsSentToWorker.has(src)) {
+      iconsSentToWorker.add(src);
+      worker.postMessage({ type: 'cache-icon', url: src });
+    }
+  });
+  img.src = candidates[0];
+  return img;
+}
+
+/* ---------- Affichage ---------- */
+
+const board = $('#board');
+const tabsEl = $('#tabs');
+const topbar = $('#topbar');
+
+function render() {
+  document.documentElement.dataset.theme = state.settings.theme;
+  updateThemeColor();
+  document.body.classList.toggle('editing', editing);
+  $('#editBtn').setAttribute('aria-pressed', String(editing));
+  renderTabs();
+  renderBoard();
+}
+
+function updateThemeColor() {
+  const t = state.settings.theme;
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+    const dark = t === 'dark' || (t === 'auto' && meta.media.includes('dark'));
+    meta.content = dark ? '#121418' : '#eef1f5';
+  }
+}
+
+function renderTabs() {
+  const tabs = state.pages.map((p) =>
+    h('button', { type: 'button', class: 'tab' + (p.id === state.activePage ? ' active' : ''), 'data-page': p.id }, p.name));
+  tabs.push(h('button', { type: 'button', class: 'tab tab-add', title: 'Nouvelle page', 'aria-label': 'Nouvelle page', html: I.plus }));
+  tabsEl.replaceChildren(...tabs);
+  tabsEl.querySelector('.tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function renderBoard() {
+  const page = currentPage();
+  const columns = h('div', { class: 'columns', style: { '--cols': page.columnCount } },
+    page.columns.map((col, ci) =>
+      h('div', { class: 'column' + (col.length ? '' : ' empty'), 'data-col': ci },
+        col.map(renderCard),
+        h('button', { type: 'button', class: 'add-card', 'data-col': ci }, h('span', { class: 'i', html: I.plus }), 'Nouvelle carte'))));
+  const empty = page.columns.every((c) => !c.length)
+    ? h('div', { class: 'empty-page' },
+        h('p', null, 'Cette page est vide.'),
+        h('button', { type: 'button', class: 'btn primary', 'data-action': 'new-card' }, 'Créer une carte'))
+    : null;
+  board.replaceChildren(...[empty, columns].filter(Boolean));
+  if (drag) board.querySelector(`[data-id="${drag.id}"]`)?.classList.add('drag-source');
+}
+
+function renderCard(card) {
+  return h('section', {
+    class: 'card' + (card.collapsed ? ' collapsed' : ''),
+    'data-id': card.id,
+    style: { '--icon': `${card.iconSize}px`, '--text': `${card.textSize}px` },
+  },
+    h('header', { class: 'card-head' },
+      h('button', { type: 'button', class: 'icon-btn chev', title: card.collapsed ? 'Déplier' : 'Replier', 'aria-expanded': String(!card.collapsed), html: I.chevron }),
+      h('h2', { class: 'card-title' }, card.title || 'Sans titre'),
+      card.collapsed ? h('span', { class: 'count' }, card.links.length) : null,
+      h('button', { type: 'button', class: 'icon-btn card-menu', title: 'Options de la carte', 'aria-label': 'Options de la carte', html: I.dots })),
+    card.collapsed ? null : h('div', { class: 'links ' + card.view }, card.links.map(renderLink)),
+    card.collapsed ? null : h('button', { type: 'button', class: 'add-link' }, h('span', { class: 'i', html: I.plus }), 'Ajouter un lien'));
+}
+
+function renderLink(link) {
+  return h('a', {
+    class: 'link',
+    href: safeHref(link.url),
+    target: '_blank',
+    rel: 'noopener noreferrer',
+    draggable: 'false',
+    'data-id': link.id,
+    title: link.title ? `${link.title}\n${link.url}` : link.url,
+  }, iconFor(link), h('span', { class: 'label' }, displayTitle(link)));
+}
+
+function flash(id) {
+  const el = board.querySelector(`[data-id="${id}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1400);
+}
+
+/* ---------- Notification ---------- */
+
+let toastTimer = 0;
+function toast(message, action) {
+  const el = $('#toast');
+  el.replaceChildren(h('span', null, message));
+  if (action) el.append(h('button', { type: 'button', class: 'toast-btn', onclick: () => { el.hidden = true; action.fn(); } }, action.label));
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, action ? 6500 : 3500);
+}
+
+/* ---------- Menus ---------- */
+
+let menuEl = null;
+
+function closeMenu() {
+  menuEl?.remove();
+  menuEl = null;
+}
+
+function openMenu(anchor, items) {
+  if (menuEl?._anchor === anchor) { closeMenu(); return; }
+  closeMenu();
+  menuEl = h('div', { class: 'menu', role: 'menu' }, items.map((it) =>
+    it === '-'
+      ? h('hr')
+      : h('button', {
+          type: 'button',
+          role: 'menuitem',
+          class: 'menu-item' + (it.danger ? ' danger' : ''),
+          onclick: () => { closeMenu(); it.fn(); },
+        }, h('span', { class: 'i', html: it.icon ?? '' }), h('span', null, it.label), it.hint ? h('span', { class: 'hint' }, it.hint) : null)));
+  menuEl._anchor = anchor;
+  document.body.append(menuEl);
+  const r = anchor.getBoundingClientRect();
+  const m = menuEl.getBoundingClientRect();
+  const left = Math.max(8, Math.min(r.right - m.width, innerWidth - m.width - 8));
+  let top = r.bottom + 4;
+  if (top + m.height > innerHeight - 8) top = Math.max(8, r.top - m.height - 4);
+  menuEl.style.left = `${left}px`;
+  menuEl.style.top = `${top}px`;
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (menuEl && !menuEl.contains(e.target) && !menuEl._anchor.contains(e.target)) closeMenu();
+}, true);
+window.addEventListener('resize', closeMenu);
+window.addEventListener('scroll', closeMenu, { passive: true });
+
+function openCardMenu(anchor, card) {
+  openMenu(anchor, [
+    { label: 'Ajouter un lien', icon: I.plus, fn: () => linkDialog({ cardId: card.id }) },
+    { label: 'Titre, taille et affichage…', icon: I.sliders, fn: () => cardSettings(card) },
+    { label: card.collapsed ? 'Déplier' : 'Replier', icon: I.chevron, fn: () => toggleCollapse(card) },
+    '-',
+    { label: 'Supprimer la carte', icon: I.trash, danger: true, fn: () => deleteCard(card) },
+  ]);
+}
+
+const THEME_LABEL = { auto: 'automatique', light: 'clair', dark: 'sombre' };
+
+function openMainMenu(anchor) {
+  openMenu(anchor, [
+    { label: 'Nouvelle carte', icon: I.card, fn: () => cardDialog() },
+    { label: 'Nouvelle page', icon: I.page, fn: () => pageDialog() },
+    { label: 'Page : nom et colonnes…', icon: I.columns, fn: () => pageDialog(currentPage()) },
+    '-',
+    { label: `Thème ${THEME_LABEL[state.settings.theme]}`, icon: I.theme, hint: 'changer', fn: cycleTheme },
+    '-',
+    { label: 'Exporter une sauvegarde', icon: I.download, hint: '.json', fn: exportJson },
+    { label: 'Exporter pour un navigateur', icon: I.download, hint: '.html', fn: exportHtml },
+    { label: 'Importer un fichier…', icon: I.upload, hint: 'json, start.me', fn: () => $('#fileInput').click() },
+  ]);
+}
+
+function cycleTheme() {
+  const order = ['auto', 'light', 'dark'];
+  state.settings.theme = order[(order.indexOf(state.settings.theme) + 1) % order.length];
+  save();
+  render();
+  toast(`Thème ${THEME_LABEL[state.settings.theme]}`);
+}
+
+/* ---------- Fenêtres ---------- */
+
+const dlg = $('#dlg');
+
+function openDialog({ title, body, actions = [], sheet = false, onClose }) {
+  closeMenu();
+  const submit = actions.find((a) => a.submit);
+  const form = h('form', { class: 'dlg-form', novalidate: true },
+    h('div', { class: 'dlg-head' },
+      h('h3', null, title),
+      h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Fermer', html: I.x, onclick: () => dlg.close() })),
+    h('div', { class: 'dlg-body' }, body),
+    actions.length
+      ? h('div', { class: 'dlg-actions' }, actions.map((a) =>
+          h('button', {
+            type: a.submit ? 'submit' : 'button',
+            class: 'btn ' + (a.kind ?? ''),
+            onclick: a.submit ? null : () => { if (a.fn?.() !== false) dlg.close(); },
+          }, a.label)))
+      : null);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (submit?.fn?.() !== false) dlg.close();
+  });
+  if (dlg.open) dlg.close();
+  dlg.className = sheet ? 'sheet' : '';
+  dlg.replaceChildren(form);
+  dlg.onclose = () => { dlg.onclose = null; onClose?.(); };
+  dlg.showModal();
+}
+
+dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+
+function field(label, control, hint) {
+  const isInput = control.matches?.('input, select, textarea');
+  return h(isInput ? 'label' : 'div', { class: 'field' },
+    h('span', { class: 'field-label' }, label),
+    control,
+    hint ? h('span', { class: 'field-hint' }, hint) : null);
+}
+
+function segmented(options, value, onChange) {
+  const wrap = h('div', { class: 'seg', role: 'group' });
+  for (const [v, label] of options) {
+    wrap.append(h('button', {
+      type: 'button',
+      class: v === value ? 'on' : '',
+      'aria-pressed': String(v === value),
+      onclick: (e) => {
+        for (const b of wrap.children) {
+          b.classList.toggle('on', b === e.currentTarget);
+          b.setAttribute('aria-pressed', String(b === e.currentTarget));
+        }
+        onChange(v);
+      },
+    }, label));
+  }
+  return wrap;
+}
+
+function range([min, max], step, value, onInput) {
+  const out = h('output', null, `${value} px`);
+  const input = h('input', { type: 'range', min, max, step, value });
+  input.addEventListener('input', () => {
+    out.textContent = `${input.value} px`;
+    onInput(+input.value);
+  });
+  return h('div', { class: 'range' }, input, out);
+}
+
+function cardSelect(selectedId) {
+  const select = h('select');
+  for (const p of state.pages) {
+    const cards = p.columns.flat();
+    if (!cards.length) continue;
+    select.append(h('optgroup', { label: p.name },
+      cards.map((c) => h('option', { value: c.id, selected: c.id === selectedId }, c.title || 'Sans titre'))));
+  }
+  return select;
+}
+
+function linkDialog({ linkId, cardId, url = '', title = '' } = {}) {
+  const found = linkId ? findLink(linkId) : null;
+  const link = found?.link;
+  if (!link && !state.pages.some((p) => p.columns.flat().length)) {
+    const c = newCard('Divers');
+    currentPage().columns[0].push(c);
+    save();
+    render();
+    cardId = c.id;
+  }
+  const defaultCard = found?.card.id ?? cardId ?? (currentPage().columns.flat()[0] ?? state.pages.flatMap((p) => p.columns.flat())[0]).id;
+
+  const urlIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'exemple.fr ou https://…', value: link?.url ?? url, autofocus: !link });
+  const urlErr = h('span', { class: 'field-error', hidden: true }, 'Adresse invalide.');
+  const titleIn = h('input', { type: 'text', placeholder: 'Facultatif : le nom du site par défaut', value: link?.title ?? title });
+  const iconIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'https://…/logo.png', value: link?.icon ?? '' });
+  const cardIn = cardSelect(defaultCard);
+  urlIn.addEventListener('input', () => { urlIn.classList.remove('invalid'); urlErr.hidden = true; });
+
+  const urlField = field('Adresse', urlIn);
+  urlField.append(urlErr);
+
+  openDialog({
+    title: link ? 'Modifier le lien' : 'Ajouter un lien',
+    body: [
+      urlField,
+      field('Titre', titleIn),
+      field('Carte', cardIn),
+      h('details', { open: !!link?.icon },
+        h('summary', null, 'Icône personnalisée'),
+        field('Adresse de l’image', iconIn, 'Laisser vide pour utiliser l’icône du site.')),
+    ],
+    actions: [
+      link && { label: 'Supprimer', kind: 'danger', fn: () => deleteLink(link) },
+      { label: 'Annuler' },
+      {
+        label: link ? 'Enregistrer' : 'Ajouter',
+        kind: 'primary',
+        submit: true,
+        fn: () => {
+          const u = normalizeUrl(urlIn.value);
+          if (!u) {
+            urlIn.classList.add('invalid');
+            urlErr.hidden = false;
+            urlIn.focus();
+            return false;
+          }
+          const target = findCard(cardIn.value);
+          if (!target) return false;
+          const icon = iconIn.value.trim();
+          let saved = link;
+          if (link) {
+            link.url = u;
+            link.title = titleIn.value.trim();
+            if (icon) link.icon = icon; else delete link.icon;
+            if (found.card.id !== target.card.id) {
+              found.card.links.splice(found.index, 1);
+              target.card.links.push(link);
+            }
+          } else {
+            saved = newLink(u, titleIn.value.trim(), icon);
+            target.card.links.push(saved);
+          }
+          target.card.collapsed = false;
+          save();
+          render();
+          if (target.page.id !== state.activePage) toast(`Enregistré dans « ${target.card.title} » (page ${target.page.name})`);
+          else flash(saved.id);
+          return true;
+        },
+      },
+    ].filter(Boolean),
+  });
+}
+
+function cardDialog({ col } = {}) {
+  const titleIn = h('input', { type: 'text', placeholder: 'Ex. : Banque, Outils, Actualités…', autofocus: true });
+  openDialog({
+    title: 'Nouvelle carte',
+    body: [field('Titre', titleIn)],
+    actions: [
+      { label: 'Annuler' },
+      {
+        label: 'Créer',
+        kind: 'primary',
+        submit: true,
+        fn: () => {
+          const page = currentPage();
+          const card = newCard(titleIn.value.trim() || 'Nouvelle carte', page.columns.flat()[0]);
+          (col != null ? page.columns[col] : lightestColumn(page)).push(card);
+          save();
+          render();
+          flash(card.id);
+        },
+      },
+    ],
+  });
+}
+
+function cardSettings(card) {
+  const found = findCard(card.id);
+  if (!found) return;
+  const cardEl = () => board.querySelector(`.card[data-id="${card.id}"]`);
+  const patch = () => {
+    const el = cardEl();
+    if (el) {
+      el.style.setProperty('--icon', `${card.iconSize}px`);
+      el.style.setProperty('--text', `${card.textSize}px`);
+      const links = el.querySelector('.links');
+      links?.classList.toggle('grid', card.view === 'grid');
+      links?.classList.toggle('list', card.view === 'list');
+      el.querySelector('.card-title').textContent = card.title || 'Sans titre';
+    }
+    saveSoon();
+  };
+
+  const titleIn = h('input', { type: 'text', value: card.title });
+  titleIn.addEventListener('input', () => { card.title = titleIn.value; patch(); });
+  const applyBtn = h('button', { type: 'button', class: 'btn' }, 'Appliquer ces réglages à toute la page');
+  applyBtn.addEventListener('click', () => {
+    for (const c of found.page.columns.flat()) Object.assign(c, { view: card.view, iconSize: card.iconSize, textSize: card.textSize });
+    save();
+    renderBoard();
+    cardEl()?.classList.add('is-editing');
+    applyBtn.textContent = 'Appliqué à toutes les cartes de la page ✓';
+  });
+
+  openDialog({
+    title: 'Modifier la carte',
+    sheet: true,
+    body: [
+      field('Titre', titleIn),
+      field('Affichage', segmented([['list', 'Liste'], ['grid', 'Grille']], card.view, (v) => { card.view = v; patch(); })),
+      field('Taille des icônes', range(LIMITS.icon, 2, card.iconSize, (v) => { card.iconSize = v; patch(); })),
+      field('Taille du texte', range(LIMITS.text, 1, card.textSize, (v) => { card.textSize = v; patch(); })),
+      applyBtn,
+    ],
+    actions: [
+      { label: 'Supprimer la carte', kind: 'danger', fn: () => deleteCard(card) },
+      { label: 'OK', kind: 'primary', submit: true },
+    ],
+    onClose: () => {
+      if (!card.title.trim()) card.title = 'Sans titre';
+      save();
+      render();
+    },
+  });
+  const el = cardEl();
+  el?.classList.add('is-editing');
+  el?.scrollIntoView({ block: 'nearest' });
+}
+
+function pageDialog(page) {
+  const nameIn = h('input', { type: 'text', value: page?.name ?? '', placeholder: 'Ex. : Perso, Pro, Projets…', autofocus: !page });
+  let cols = page?.columnCount ?? 3;
+  const body = [
+    field('Nom', nameIn),
+    field('Colonnes', segmented([1, 2, 3, 4, 5, 6].map((n) => [n, String(n)]), cols, (v) => { cols = v; }),
+      'Sur un écran étroit, les colonnes passent les unes sous les autres.'),
+  ];
+  if (page && state.pages.length > 1) {
+    body.push(field('Position', h('div', { class: 'row' },
+      h('button', { type: 'button', class: 'btn', onclick: () => movePage(page, -1) }, '← Vers la gauche'),
+      h('button', { type: 'button', class: 'btn', onclick: () => movePage(page, 1) }, 'Vers la droite →'))));
+  }
+  openDialog({
+    title: page ? 'Modifier la page' : 'Nouvelle page',
+    body,
+    actions: [
+      page && state.pages.length > 1 && { label: 'Supprimer la page', kind: 'danger', fn: () => deletePage(page) },
+      { label: 'Annuler' },
+      {
+        label: page ? 'Enregistrer' : 'Créer',
+        kind: 'primary',
+        submit: true,
+        fn: () => {
+          const name = nameIn.value.trim() || 'Page';
+          if (page) {
+            page.name = name;
+            setColumnCount(page, cols);
+          } else {
+            const p = newPage(name, cols);
+            state.pages.push(p);
+            state.activePage = p.id;
+          }
+          save();
+          render();
+        },
+      },
+    ].filter(Boolean),
+  });
+}
+
+/* ---------- Actions ---------- */
+
+function toggleCollapse(card) {
+  card.collapsed = !card.collapsed;
+  save();
+  render();
+}
+
+function deleteLink(link) {
+  withUndo(`Lien « ${displayTitle(link)} » supprimé`, () => {
+    const f = findLink(link.id);
+    if (f) f.card.links.splice(f.index, 1);
+  });
+}
+
+function deleteCard(card) {
+  withUndo(`Carte « ${card.title || 'Sans titre'} » supprimée`, () => {
+    const f = findCard(card.id);
+    if (f) f.col.splice(f.index, 1);
+  });
+}
+
+function deletePage(page) {
+  withUndo(`Page « ${page.name} » supprimée`, () => {
+    state.pages = state.pages.filter((p) => p.id !== page.id);
+    if (state.activePage === page.id) state.activePage = state.pages[0].id;
+  });
+}
+
+function movePage(page, dir) {
+  const i = state.pages.indexOf(page);
+  const j = i + dir;
+  if (j < 0 || j >= state.pages.length) return;
+  [state.pages[i], state.pages[j]] = [state.pages[j], state.pages[i]];
+  save();
+  renderTabs();
+}
+
+function setActivePage(id) {
+  if (!findPage(id) || id === state.activePage) return;
+  state.activePage = id;
+  save();
+  render();
+  window.scrollTo(0, 0);
+}
+
+function moveLink(linkId, cardId, index) {
+  const src = findLink(linkId);
+  const dst = findCard(cardId)?.card;
+  if (!src || !dst) return false;
+  src.card.links.splice(src.index, 1);
+  dst.links.splice(Math.min(index, dst.links.length), 0, src.link);
+  return true;
+}
+
+function moveCard(cardId, page, ci, index) {
+  const src = findCard(cardId);
+  const col = page.columns[ci];
+  if (!src || !col) return false;
+  src.col.splice(src.index, 1);
+  col.splice(Math.min(index, col.length), 0, src.card);
+  return true;
+}
+
+/* ---------- Événements du tableau ---------- */
+
+board.addEventListener('click', (e) => {
+  const t = e.target;
+  const cardEl = t.closest('.card');
+  const card = cardEl ? findCard(cardEl.dataset.id)?.card : null;
+  if (t.closest('[data-action="new-card"]')) { cardDialog(); return; }
+  if (t.closest('.add-card')) { cardDialog({ col: +t.closest('.add-card').dataset.col }); return; }
+  if (!card) return;
+  if (t.closest('.chev')) { toggleCollapse(card); return; }
+  if (t.closest('.card-menu')) { openCardMenu(t.closest('.card-menu'), card); return; }
+  if (t.closest('.add-link')) { linkDialog({ cardId: card.id }); return; }
+  const linkEl = t.closest('.link');
+  if (linkEl) {
+    if (editing) { e.preventDefault(); linkDialog({ linkId: linkEl.dataset.id }); }
+    else if (linkEl.getAttribute('href') === '#') e.preventDefault();
+    return;
+  }
+  if (editing && t.closest('.card-title')) cardSettings(card);
+});
+
+tabsEl.addEventListener('click', (e) => {
+  const tab = e.target.closest('.tab');
+  if (!tab) return;
+  if (tab.classList.contains('tab-add')) { pageDialog(); return; }
+  if (tab.dataset.page === state.activePage && editing) { pageDialog(currentPage()); return; }
+  setActivePage(tab.dataset.page);
+});
+
+tabsEl.addEventListener('dblclick', (e) => {
+  const tab = e.target.closest('.tab[data-page]');
+  if (tab) pageDialog(findPage(tab.dataset.page));
+});
+
+$('#editBtn').addEventListener('click', () => { editing = !editing; render(); });
+$('#editDone').addEventListener('click', () => { editing = false; render(); });
+$('#menuBtn').addEventListener('click', (e) => openMainMenu(e.currentTarget));
+
+/* ---------- Glisser-déposer (souris et tactile) ---------- */
+
+let pending = null; // appui en cours, pas encore un déplacement
+let drag = null; // déplacement en cours
+let suppressClickUntil = 0;
+
+function blockTouchScroll(e) {
+  if (drag) e.preventDefault();
+}
+document.addEventListener('touchmove', blockTouchScroll, { passive: false });
+
+document.addEventListener('pointerdown', (e) => {
+  if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  cancelPending();
+  if (e.target.closest('button, input, select, textarea, dialog, .menu')) return;
+  const linkEl = e.target.closest('#board .link');
+  const headEl = linkEl ? null : e.target.closest('#board .card-head');
+  const el = linkEl ?? headEl?.closest('.card');
+  if (!el) return;
+  pending = {
+    kind: linkEl ? 'link' : 'card',
+    el,
+    id: el.dataset.id,
+    pointerId: e.pointerId,
+    touch: e.pointerType !== 'mouse',
+    x0: e.clientX,
+    y0: e.clientY,
+    x: e.clientX,
+    y: e.clientY,
+    timer: 0,
+  };
+  if (pending.touch) {
+    // Les événements tactiles restent dirigés vers l'élément touché, même s'il quitte le DOM.
+    el.addEventListener('touchmove', blockTouchScroll, { passive: false });
+    pending.timer = setTimeout(() => { if (pending) startDrag(); }, LONG_PRESS_MS);
+  }
+});
+
+window.addEventListener('pointermove', (e) => {
+  const p = drag ?? pending;
+  if (!p || e.pointerId !== p.pointerId) return;
+  p.x = e.clientX;
+  p.y = e.clientY;
+  if (!drag) {
+    const dist = Math.hypot(p.x - p.x0, p.y - p.y0);
+    if (p.touch) { if (dist > TOUCH_TOLERANCE) cancelPending(); }
+    else if (dist > MOUSE_TOLERANCE) startDrag();
+    return;
+  }
+  e.preventDefault();
+  moveGhost();
+  updateTarget();
+}, { passive: false });
+
+window.addEventListener('pointerup', (e) => {
+  if (drag && e.pointerId === drag.pointerId) drop();
+  else if (pending && e.pointerId === pending.pointerId) cancelPending();
+});
+
+window.addEventListener('pointercancel', (e) => {
+  if (drag && e.pointerId === drag.pointerId) endDrag();
+  else if (pending && e.pointerId === pending.pointerId) cancelPending();
+});
+
+document.addEventListener('contextmenu', (e) => {
+  if (drag || pending?.touch) e.preventDefault();
+});
+
+window.addEventListener('click', (e) => {
+  if (Date.now() < suppressClickUntil) {
+    e.preventDefault();
+    e.stopPropagation();
+    suppressClickUntil = 0;
+  }
+}, true);
+
+function cancelPending() {
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  pending.el.removeEventListener('touchmove', blockTouchScroll);
+  pending = null;
+}
+
+function startDrag() {
+  const p = pending;
+  pending = null;
+  clearTimeout(p.timer);
+  closeMenu();
+  const r = p.el.getBoundingClientRect();
+  let ghost;
+  if (p.kind === 'link') {
+    const cardEl = p.el.closest('.card');
+    const view = cardEl.querySelector('.links')?.classList.contains('grid') ? 'grid' : 'list';
+    ghost = h('div', { class: 'drag-ghost', style: { '--icon': cardEl.style.getPropertyValue('--icon'), '--text': cardEl.style.getPropertyValue('--text') } },
+      h('div', { class: 'links ' + view }, p.el.cloneNode(true)));
+  } else {
+    ghost = h('div', { class: 'drag-ghost ghost-card' }, p.el.cloneNode(true));
+  }
+  ghost.style.width = `${r.width}px`;
+  document.body.append(ghost);
+
+  const ph = h('div', { class: 'placeholder ' + (p.kind === 'link' ? 'ph-link' : 'ph-card') });
+  ph.style.height = `${p.kind === 'card' ? Math.min(r.height, 140) : r.height}px`;
+  p.el.before(ph);
+  p.el.classList.add('drag-source');
+
+  drag = { ...p, ghost, ph, h0: r.height, dx: p.x - r.left, dy: p.y - r.top, overTab: null, tabTimer: 0, into: null, raf: 0 };
+  document.body.classList.add('dragging', `dragging-${p.kind}`);
+  if (p.touch) navigator.vibrate?.(12);
+  moveGhost();
+  drag.raf = requestAnimationFrame(autoScroll);
+}
+
+function moveGhost() {
+  drag.ghost.style.transform = `translate(${drag.x - drag.dx}px, ${drag.y - drag.dy}px) rotate(1.2deg)`;
+}
+
+function nextReal(node) {
+  let s = node.nextElementSibling;
+  while (s?.classList.contains('drag-source')) s = s.nextElementSibling;
+  return s;
+}
+
+function placeholderAt(container, ref) {
+  const { ph } = drag;
+  if (ph.parentNode === container && nextReal(ph) === (ref ?? null)) return;
+  if (drag.kind === 'link' && ph.parentNode !== container) {
+    const sample = [...container.children].find((c) => c.classList.contains('link') && !c.classList.contains('drag-source'));
+    ph.style.height = `${sample ? sample.getBoundingClientRect().height : drag.h0}px`;
+  }
+  container.insertBefore(ph, ref ?? null);
+}
+
+function setDropInto(cardEl) {
+  if (drag.into === cardEl) return;
+  drag.into?.classList.remove('drop-into');
+  drag.into = cardEl;
+  cardEl?.classList.add('drop-into');
+}
+
+function updateTarget() {
+  if (!drag) return;
+  const { x, y } = drag;
+  const under = document.elementFromPoint(x, y);
+
+  // Survoler un onglet ouvre sa page ; y lâcher l'élément l'y envoie.
+  const tab = under?.closest('.tab[data-page]');
+  const tabId = tab && tab.dataset.page !== state.activePage ? tab.dataset.page : null;
+  if (tabId !== drag.overTab) {
+    clearTimeout(drag.tabTimer);
+    tabsEl.querySelector('.drop-hover')?.classList.remove('drop-hover');
+    drag.overTab = tabId;
+    if (tabId) {
+      tab.classList.add('drop-hover');
+      drag.tabTimer = setTimeout(() => switchPageWhileDragging(tabId), TAB_HOVER_MS);
+    }
+  }
+  if (!under) return;
+
+  if (drag.kind === 'link') {
+    const cardEl = under.closest('#board .card');
+    if (!cardEl) return;
+    const list = cardEl.querySelector('.links');
+    if (!list) { // carte repliée : on ajoute à la fin
+      drag.ph.remove();
+      setDropInto(cardEl);
+      return;
+    }
+    setDropInto(null);
+    const grid = list.classList.contains('grid');
+    let ref = null;
+    for (const item of list.children) {
+      if (!item.classList.contains('link') || item.classList.contains('drag-source')) continue;
+      const r = item.getBoundingClientRect();
+      const before = grid ? y < r.top || (y <= r.bottom && x < r.left + r.width / 2) : y < r.top + r.height / 2;
+      if (before) { ref = item; break; }
+    }
+    placeholderAt(list, ref);
+  } else {
+    const col = under.closest('#board .column') ?? columnNear(x, y);
+    if (!col) return;
+    let ref = null;
+    for (const item of col.children) {
+      if (!item.classList.contains('card') || item.classList.contains('drag-source')) continue;
+      const r = item.getBoundingClientRect();
+      if (y < r.top + r.height / 2) { ref = item; break; }
+    }
+    placeholderAt(col, ref ?? col.querySelector(':scope > .add-card'));
+  }
+}
+
+/** Sous les cartes d'une colonne, il n'y a pas d'élément : on prend la colonne au-dessus du pointeur. */
+function columnNear(x, y) {
+  let best = null;
+  let bestDist = Infinity;
+  let bestTop = -Infinity;
+  for (const col of board.querySelectorAll('.column')) {
+    const r = col.getBoundingClientRect();
+    if (!r.width || r.top > y) continue;
+    const dist = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+    if (dist < bestDist || (dist === bestDist && r.top > bestTop)) {
+      best = col;
+      bestDist = dist;
+      bestTop = r.top;
+    }
+  }
+  return best;
+}
+
+function switchPageWhileDragging(id) {
+  if (!drag) return;
+  state.activePage = id;
+  drag.ph.remove();
+  setDropInto(null);
+  drag.overTab = null;
+  renderTabs();
+  renderBoard();
+  window.scrollTo(0, 0);
+  updateTarget();
+}
+
+function autoScroll() {
+  if (!drag) return;
+  const top = topbar.getBoundingClientRect().bottom;
+  let dy = 0;
+  if (drag.y < top + SCROLL_EDGE && drag.y > top) dy = -Math.min(18, Math.ceil((top + SCROLL_EDGE - drag.y) / 4));
+  else if (drag.y > innerHeight - SCROLL_EDGE) dy = Math.min(18, Math.ceil((drag.y - (innerHeight - SCROLL_EDGE)) / 4));
+  if (dy) {
+    const before = scrollY;
+    window.scrollBy(0, dy);
+    if (scrollY !== before) updateTarget();
+  }
+  drag.raf = requestAnimationFrame(autoScroll);
+}
+
+function countBefore(parent, node, cls) {
+  let n = 0;
+  for (const c of parent.children) {
+    if (c === node) break;
+    if (c.classList.contains(cls) && !c.classList.contains('drag-source')) n += 1;
+  }
+  return n;
+}
+
+function drop() {
+  const d = drag;
+  let toast_ = '';
+  if (d.overTab) {
+    // Lâché sur un onglet : à la fin de la page visée.
+    const page = findPage(d.overTab);
+    if (d.kind === 'link') {
+      const target = page.columns.flat()[0];
+      if (target && moveLink(d.id, target.id, Infinity)) toast_ = `Lien déplacé dans « ${target.title} » (page ${page.name})`;
+      else if (!target) toast_ = `La page ${page.name} n’a pas encore de carte`;
+    } else if (moveCard(d.id, page, page.columns.indexOf(lightestColumn(page)), Infinity)) {
+      toast_ = `Carte déplacée sur la page ${page.name}`;
+    }
+  } else if (d.kind === 'link') {
+    if (d.into) moveLink(d.id, d.into.dataset.id, Infinity);
+    else if (d.ph.isConnected) {
+      const list = d.ph.parentNode;
+      moveLink(d.id, list.closest('.card').dataset.id, countBefore(list, d.ph, 'link'));
+    }
+  } else if (d.ph.isConnected) {
+    const col = d.ph.parentNode;
+    moveCard(d.id, currentPage(), +col.dataset.col, countBefore(col, d.ph, 'card'));
+  }
+  endDrag();
+  if (toast_) toast(toast_);
+}
+
+function endDrag() {
+  const d = drag;
+  drag = null;
+  cancelAnimationFrame(d.raf);
+  clearTimeout(d.tabTimer);
+  d.ghost.remove();
+  d.ph.remove();
+  d.into?.classList.remove('drop-into');
+  d.el.removeEventListener('touchmove', blockTouchScroll);
+  tabsEl.querySelector('.drop-hover')?.classList.remove('drop-hover');
+  document.body.classList.remove('dragging', 'dragging-link', 'dragging-card');
+  suppressClickUntil = Date.now() + 400;
+  save();
+  render();
+}
+
+/* ---------- Glisser une adresse depuis le navigateur, ou un fichier à importer ---------- */
+
+function droppedLink(dt) {
+  const moz = dt.getData('text/x-moz-url');
+  if (moz) {
+    const [url, title = ''] = moz.split(/\r?\n/);
+    return { url, title };
+  }
+  const uri = dt.getData('text/uri-list').split(/\r?\n/).find((l) => l && !l.startsWith('#')) ?? '';
+  let title = '';
+  const html = dt.getData('text/html');
+  if (html) {
+    const a = new DOMParser().parseFromString(html, 'text/html').querySelector('a[href]');
+    if (a) {
+      title = a.textContent.trim();
+      if (!uri) return { url: a.getAttribute('href'), title };
+    }
+  }
+  return { url: uri || dt.getData('text/plain').trim(), title };
+}
+
+let externalTarget = null;
+function setExternalTarget(cardEl) {
+  if (externalTarget === cardEl) return;
+  externalTarget?.classList.remove('drop-into');
+  externalTarget = cardEl;
+  cardEl?.classList.add('drop-into');
+}
+
+document.addEventListener('dragover', (e) => {
+  const types = [...(e.dataTransfer?.types ?? [])];
+  if (types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; return; }
+  const cardEl = e.target.closest?.('#board .card') ?? null;
+  setExternalTarget(cardEl);
+  if (cardEl && types.some((t) => t === 'text/uri-list' || t === 'text/x-moz-url' || t === 'text/plain')) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  }
+});
+
+document.addEventListener('dragleave', (e) => {
+  if (!e.relatedTarget) setExternalTarget(null);
+});
+
+document.addEventListener('drop', (e) => {
+  const cardEl = externalTarget;
+  setExternalTarget(null);
+  const file = e.dataTransfer?.files?.[0];
+  if (file) { e.preventDefault(); importFile(file); return; }
+  if (!cardEl) return;
+  e.preventDefault();
+  const { url, title } = droppedLink(e.dataTransfer);
+  const u = normalizeUrl(url);
+  const card = findCard(cardEl.dataset.id)?.card;
+  if (!u || !card) { toast('Ce n’est pas une adresse de site.'); return; }
+  const link = newLink(u, title);
+  card.links.push(link);
+  card.collapsed = false;
+  save();
+  render();
+  flash(link.id);
+});
+
+/* ---------- Recherche ---------- */
+
+const searchIn = $('#search');
+const results = $('#results');
+let hits = [];
+let activeResult = 0;
+
+const fold = (s) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+function runSearch() {
+  const q = fold(searchIn.value.trim());
+  if (!q) { results.hidden = true; hits = []; return; }
+  const terms = q.split(/\s+/);
+  hits = [];
+  for (const page of state.pages) {
+    for (const card of page.columns.flat()) {
+      for (const link of card.links) {
+        const title = fold(displayTitle(link));
+        const hay = `${title} ${fold(link.url)} ${fold(card.title)}`;
+        if (terms.every((t) => hay.includes(t))) {
+          const score = title.startsWith(q) ? 3 : title.includes(q) ? 2 : 1;
+          hits.push({ page, card, link, score });
+        }
+      }
+    }
+  }
+  hits.sort((a, b) => b.score - a.score);
+  hits = hits.slice(0, 50);
+  activeResult = 0;
+  results.replaceChildren(...(hits.length
+    ? hits.map((r, i) => h('a', {
+        class: 'result' + (i === 0 ? ' active' : ''),
+        href: safeHref(r.link.url),
+        target: '_blank',
+        rel: 'noopener noreferrer',
+      },
+        iconFor(r.link),
+        h('span', { class: 'r-main' },
+          h('span', { class: 'r-title' }, displayTitle(r.link)),
+          h('span', { class: 'r-sub' }, `${r.page.name} › ${r.card.title} · ${hostOf(r.link.url)}`))))
+    : [h('div', { class: 'r-empty' }, 'Aucun résultat')]));
+  results.hidden = false;
+}
+
+function setActiveResult(i) {
+  const items = results.querySelectorAll('.result');
+  if (!items.length) return;
+  activeResult = (i + items.length) % items.length;
+  items.forEach((el, j) => el.classList.toggle('active', j === activeResult));
+  items[activeResult].scrollIntoView({ block: 'nearest' });
+}
+
+function closeSearch() {
+  searchIn.value = '';
+  results.hidden = true;
+  hits = [];
+  searchIn.blur();
+  topbar.classList.remove('searching');
+}
+
+searchIn.addEventListener('input', runSearch);
+searchIn.addEventListener('focus', () => { if (searchIn.value) runSearch(); });
+searchIn.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); setActiveResult(activeResult + 1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveResult(activeResult - 1); }
+  else if (e.key === 'Enter') {
+    const r = hits[activeResult];
+    if (r) { window.open(safeHref(r.link.url), '_blank', 'noopener,noreferrer'); closeSearch(); }
+  } else if (e.key === 'Escape') closeSearch();
+});
+searchIn.addEventListener('blur', () => {
+  setTimeout(() => {
+    if (document.activeElement === searchIn) return;
+    results.hidden = true;
+    if (!searchIn.value) topbar.classList.remove('searching');
+  }, 150);
+});
+results.addEventListener('mousedown', (e) => e.preventDefault()); // garde le focus dans le champ
+results.addEventListener('click', (e) => { if (e.target.closest('.result')) setTimeout(closeSearch, 0); });
+$('#searchBtn').addEventListener('click', () => {
+  topbar.classList.add('searching');
+  searchIn.focus();
+});
+
+/* ---------- Clavier ---------- */
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    if (drag) { endDrag(); return; }
+    closeMenu();
+  }
+  if (dlg.open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
+  if (e.key === '/') { e.preventDefault(); topbar.classList.add('searching'); searchIn.focus(); }
+  else if (e.key === 'e' || e.key === 'E') { editing = !editing; render(); }
+});
+
+/* ---------- Export ---------- */
+
+const today = () => new Date().toISOString().slice(0, 10);
+
+function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = h('a', { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+function exportJson() {
+  download(`favoris-${today()}.json`, JSON.stringify({ ...state, exportedAt: new Date().toISOString() }, null, 2), 'application/json');
+}
+
+function exportHtml() {
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const lines = [
+    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
+    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
+    '<TITLE>Bookmarks</TITLE>',
+    '<H1>Bookmarks</H1>',
+    '<DL><p>',
+  ];
+  for (const page of state.pages) {
+    lines.push(`  <DT><H3>${esc(page.name)}</H3>`, '  <DL><p>');
+    for (const card of page.columns.flat()) {
+      lines.push(`    <DT><H3>${esc(card.title)}</H3>`, '    <DL><p>');
+      for (const link of card.links) lines.push(`      <DT><A HREF="${esc(link.url)}">${esc(displayTitle(link))}</A>`);
+      lines.push('    </DL><p>');
+    }
+    lines.push('  </DL><p>');
+  }
+  lines.push('</DL><p>', '');
+  download(`favoris-${today()}.html`, lines.join('\n'), 'text/html');
+}
+
+/* ---------- Import ---------- */
+
+$('#fileInput').addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (file) importFile(file);
+});
+
+async function importFile(file) {
+  try {
+    const text = await file.text();
+    if (/^\s*[{[]/.test(text)) importBackup(JSON.parse(text));
+    else if (/<dl|<a\s/i.test(text)) importBookmarks(text);
+    else throw new Error('format non reconnu (attendu : .json de Favoris ou .html de favoris)');
+  } catch (err) {
+    toast(`Import impossible : ${err.message}`);
+  }
+}
+
+function summary(pages) {
+  const cards = pages.flatMap((p) => p.columns.flat());
+  const links = cards.reduce((n, c) => n + c.links.length, 0);
+  return `${plural(pages.length, 'page')}, ${plural(cards.length, 'carte')} et ${plural(links, 'lien')}`;
+}
+
+function freshIds(page) {
+  page.id = uid();
+  for (const card of page.columns.flat()) {
+    card.id = uid();
+    for (const link of card.links) link.id = uid();
+  }
+  return page;
+}
+
+function uniqueName(name) {
+  const taken = new Set(state.pages.map((p) => p.name));
+  if (!taken.has(name)) return name;
+  let n = 2;
+  while (taken.has(`${name} (${n})`)) n += 1;
+  return `${name} (${n})`;
+}
+
+function addPages(pages) {
+  for (const p of pages) {
+    p.name = uniqueName(p.name);
+    state.pages.push(freshIds(p));
+  }
+  state.activePage = pages[0].id;
+}
+
+function importBackup(raw) {
+  const incoming = normalize(raw);
+  openDialog({
+    title: 'Importer une sauvegarde',
+    body: h('p', null, `Ce fichier contient ${summary(incoming.pages)}.`),
+    actions: [
+      { label: 'Annuler' },
+      { label: 'Ajouter à mes pages', fn: () => withUndo('Pages importées', () => addPages(incoming.pages)) },
+      { label: 'Tout remplacer', kind: 'primary', fn: () => withUndo('Données remplacées par la sauvegarde', () => { state = incoming; }) },
+    ],
+  });
+}
+
+function parseBookmarkTree(text) {
+  const doc = new DOMParser().parseFromString(text, 'text/html');
+  const top = doc.querySelector('dl');
+  if (!top) throw new Error('aucun favori trouvé dans ce fichier');
+  const walk = (dl, title) => {
+    const node = { title, links: [], folders: [] };
+    const visit = (el) => {
+      for (const child of el.children) {
+        if (child.tagName === 'P') { visit(child); continue; }
+        if (child.tagName !== 'DT') continue;
+        const heading = child.querySelector(':scope > h3');
+        const a = child.querySelector(':scope > a[href]');
+        if (heading) {
+          let sub = child.querySelector(':scope > dl');
+          if (!sub) {
+            let n = child.nextElementSibling;
+            while (n && (n.tagName === 'P' || n.tagName === 'DD')) n = n.nextElementSibling;
+            if (n?.tagName === 'DL') sub = n;
+          }
+          const name = heading.textContent.trim() || 'Sans titre';
+          node.folders.push(sub ? walk(sub, name) : { title: name, links: [], folders: [] });
+        } else if (a) {
+          node.links.push({ url: a.getAttribute('href').trim(), title: a.textContent.trim() });
+        }
+      }
+    };
+    visit(dl);
+    return node;
+  };
+  return walk(top, '');
+}
+
+const treeDepth = (n) => (n.folders.length ? 1 + Math.max(...n.folders.map(treeDepth)) : 0);
+const IMPORTABLE = /^(https?|ftp|file|mailto):/i;
+
+function cardFromLinks(title, links) {
+  const card = newCard(title);
+  for (const l of links) if (IMPORTABLE.test(l.url)) card.links.push(newLink(l.url, l.title));
+  return card.links.length ? card : null;
+}
+
+/** Un dossier devient une carte ; ses sous-dossiers deviennent des cartes « Dossier › Sous-dossier ». */
+function folderToCards(folder, prefix = '') {
+  const name = prefix ? `${prefix} › ${folder.title}` : folder.title;
+  const cards = [];
+  const own = cardFromLinks(name, folder.links);
+  if (own) cards.push(own);
+  for (const sub of folder.folders) cards.push(...folderToCards(sub, name));
+  return cards;
+}
+
+function pageFromCards(name, cards) {
+  const page = newPage(name, 3);
+  for (const card of cards) lightestColumn(page).push(card);
+  return page;
+}
+
+function importBookmarks(text) {
+  let root = parseBookmarkTree(text);
+  // Descend dans les dossiers « enveloppe » (ex. un seul dossier racine).
+  while (!root.links.length && root.folders.length === 1 && treeDepth(root) > 2) root = root.folders[0];
+
+  const pages = [];
+  if (treeDepth(root) >= 2) {
+    // Dossiers de premier niveau = pages, leurs sous-dossiers = cartes (structure d'un export start.me).
+    for (const folder of root.folders) {
+      const cards = [];
+      const own = cardFromLinks(folder.title, folder.links);
+      if (own) cards.push(own);
+      for (const sub of folder.folders) cards.push(...folderToCards(sub));
+      if (cards.length) pages.push(pageFromCards(folder.title, cards));
+    }
+    const loose = cardFromLinks('Divers', root.links);
+    if (loose) pages.push(pageFromCards('Import', [loose]));
+  } else {
+    const cards = root.folders.flatMap((f) => folderToCards(f));
+    const loose = cardFromLinks('Divers', root.links);
+    if (loose) cards.unshift(loose);
+    if (cards.length) pages.push(pageFromCards('Import', cards));
+  }
+  if (!pages.length) throw new Error('aucun lien trouvé dans ce fichier');
+
+  openDialog({
+    title: 'Importer des favoris',
+    body: [
+      h('p', null, `Ce fichier contient ${summary(pages)}.`),
+      h('p', { class: 'field-hint' }, 'Ils seront ajoutés comme nouvelles pages, sans toucher à vos pages actuelles.'),
+    ],
+    actions: [
+      { label: 'Annuler' },
+      { label: 'Importer', kind: 'primary', fn: () => withUndo(`Import terminé : ${summary(pages)}`, () => addPages(pages)) },
+    ],
+  });
+}
+
+/* ---------- Démarrage ---------- */
+
+window.addEventListener('storage', (e) => {
+  if (e.key === KEY && !drag) {
+    state = load();
+    render();
+  }
+});
+
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
+window.addEventListener('pagehide', flushSave);
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname))) {
+  let hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController) toast('Nouvelle version installée', { label: 'Recharger', fn: () => location.reload() });
+    hadController = true;
+  });
+  navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('Favoris : service worker non installé', err));
+}
+
+render();

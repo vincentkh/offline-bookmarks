@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * data: blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Favoris</title>
+  <meta name="description" content="Mes favoris en cartes, disponibles hors ligne.">
+  <meta name="theme-color" content="#eef1f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#121418" media="(prefers-color-scheme: dark)">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <div class="bar">
+      <nav class="tabs" id="tabs" aria-label="Pages"></nav>
+      <div class="actions">
+        <div class="search" id="searchBox">
+          <span class="i search-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></span>
+          <input id="search" type="search" placeholder="Rechercher un lien" autocomplete="off" spellcheck="false" aria-label="Rechercher un lien">
+          <div id="results" class="results" hidden></div>
+        </div>
+        <button id="searchBtn" class="icon-btn" type="button" title="Rechercher" aria-label="Rechercher"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></button>
+        <button id="editBtn" class="icon-btn" type="button" title="Mode édition (E)" aria-label="Mode édition" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20h4L19.5 8.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="M14.5 7.5l3 3"/></svg></button>
+        <button id="menuBtn" class="icon-btn" type="button" title="Menu" aria-label="Menu"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="19" r="1.6" fill="currentColor"/></svg></button>
+      </div>
+    </div>
+    <div class="edit-banner" id="editBanner">
+      <span>Mode édition : touchez un lien ou un titre de carte pour le modifier. Pour déplacer, glissez (appui long sur téléphone).</span>
+      <button id="editDone" class="btn small" type="button">Terminé</button>
+    </div>
+  </header>
+
+  <main id="board" class="board"></main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="dlg"></dialog>
+  <input type="file" id="fileInput" accept=".json,.html,.htm,application/json,text/html" hidden>
+</body>
+</html>

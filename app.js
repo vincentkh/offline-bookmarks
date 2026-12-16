@@ -7,7 +7,7 @@ import {
   parseRepo, seal, sealBytes, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
-const APP_VERSION = '16'; // le même que VERSION dans sw.js (vérifié par npm test)
+const APP_VERSION = '17'; // le même que VERSION dans sw.js (vérifié par npm test)
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
@@ -534,7 +534,7 @@ function openMenu(anchor, items) {
     it === '-'
       ? h('hr')
       : it.note
-      ? h('p', { class: 'menu-note' }, it.note)
+      ? h('p', { class: 'menu-note' }, ...[it.note].flat().flatMap((line, i) => (i ? [h('br'), line] : [line])))
       : h('button', {
           type: 'button',
           role: 'menuitem',
@@ -632,7 +632,7 @@ function openMainMenu(anchor) {
     { label: 'Importer un fichier…', icon: I.upload, hint: 'json, start.me', fn: () => $('#fileInput').click() },
     '-',
     updateReady && { label: 'Nouvelle version prête : recharger', icon: I.download, fn: () => location.reload() },
-    { note: `Favoris, version ${APP_VERSION}` },
+    { note: [`Favoris, version ${APP_VERSION}`, deployedAt ? `mise en ligne le ${deployDate(deployedAt)}` : ''].filter(Boolean) },
   ]);
 }
 
@@ -2830,6 +2830,24 @@ window.addEventListener('storage', (e) => {
 
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
 window.addEventListener('pagehide', flushSave);
+
+/* Date de mise en ligne de cette version : GitHub Pages date chaque fichier publié (en-tête
+ * Last-Modified) ; on la lit sur app.js tel que le service worker l'a rangé pour cette version. */
+let deployedAt = 0;
+function deployDate(t) {
+  const d = new Date(t);
+  const day = d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
+  return `${day} à ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`; // 16 déc. 2026 à 14:38
+}
+
+async function loadDeployDate() {
+  const file = new URL('app.js', location.href).href;
+  let res = await caches.open(`favoris-shell-${APP_VERSION}`).then((c) => c.match(file)).catch(() => null);
+  if (!res && !navigator.serviceWorker?.controller) res = await fetch(file, { method: 'HEAD', cache: 'no-cache' }).catch(() => null);
+  const t = Date.parse(res?.headers.get('last-modified') ?? '');
+  if (Number.isFinite(t)) deployedAt = t;
+}
+loadDeployDate();
 
 /* Mise à jour : le navigateur ne cherche une nouvelle version qu'au chargement de la page ; une appli
  * installée qu'on rouvre depuis l'arrière-plan ne se recharge pas. On vérifie donc aussi au retour

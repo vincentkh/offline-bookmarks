@@ -206,6 +206,7 @@ puis ouvrir http://localhost:8765 (les données y sont séparées de celles de l
 
 Après une modification publiée, l'appli se met à jour en arrière-plan, au chargement et au retour
 sur l'appli : une notification « Nouvelle version de Favoris prête — Recharger » s'affiche, et le
-menu ⋮ propose de recharger. Le numéro de version est en bas du menu ⋮. À chaque publication,
+menu ⋮ propose de recharger. Le numéro de version est en bas du menu ⋮, avec la date de mise en
+ligne de cette version (celle que GitHub Pages donne aux fichiers publiés). À chaque publication,
 augmenter `VERSION` dans `sw.js` et `APP_VERSION` dans `app.js` (`npm test` vérifie qu'ils sont
 égaux).

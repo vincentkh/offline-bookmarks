@@ -31,6 +31,7 @@ const I = {
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   upload: '<svg viewBox="0 0 24 24"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>',
   cloud: '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.1 9.6 4.2 4.2 0 0 0 7 18z"/></svg>',
+  pencil: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19.5 8.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="M14.5 7.5l3 3"/></svg>',
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
 };
 
@@ -219,6 +220,8 @@ function flushSave() {
 
 let state = load();
 let editing = false;
+const editingCards = new Set(); // cartes passées seules en mode édition (crayon de la carte)
+const cardEditing = (cardId) => editing || editingCards.has(cardId);
 
 const currentPage = () => state.pages.find((p) => p.id === state.activePage) ?? state.pages[0];
 const findPage = (id) => state.pages.find((p) => p.id === id);
@@ -389,8 +392,9 @@ function renderBoard() {
 }
 
 function renderCard(card) {
+  const alone = !editing && editingCards.has(card.id);
   return h('section', {
-    class: 'card' + (card.collapsed ? ' collapsed' : ''),
+    class: 'card' + (card.collapsed ? ' collapsed' : '') + (alone ? ' card-editing' : ''),
     'data-id': card.id,
     style: { '--icon': `${card.iconSize}px`, '--text-size': `${card.textSize}px` },
   },
@@ -398,6 +402,14 @@ function renderCard(card) {
       h('button', { type: 'button', class: 'icon-btn chev', title: card.collapsed ? 'Déplier' : 'Replier', 'aria-expanded': String(!card.collapsed), html: I.chevron }),
       h('h2', { class: 'card-title' }, card.title || 'Sans titre'),
       card.collapsed ? h('span', { class: 'count' }, card.links.length) : null,
+      editing ? null : h('button', {
+        type: 'button',
+        class: 'icon-btn card-edit',
+        title: alone ? 'Terminer la modification de cette carte' : 'Modifier les liens de cette carte',
+        'aria-label': alone ? 'Terminer la modification de cette carte' : 'Modifier les liens de cette carte',
+        'aria-pressed': String(alone),
+        html: I.pencil,
+      }),
       h('button', { type: 'button', class: 'icon-btn card-menu', title: 'Options de la carte', 'aria-label': 'Options de la carte', html: I.dots })),
     card.collapsed ? null : h('div', { class: 'links ' + card.view }, card.links.map(renderLink)),
     card.collapsed ? null : h('button', { type: 'button', class: 'add-link' }, h('span', { class: 'i', html: I.plus }), 'Ajouter un lien'));
@@ -893,15 +905,16 @@ board.addEventListener('click', (e) => {
   if (t.closest('.add-card')) { cardDialog({ col: +t.closest('.add-card').dataset.col }); return; }
   if (!card) return;
   if (t.closest('.chev')) { toggleCollapse(card); return; }
+  if (t.closest('.card-edit')) { toggleCardEdit(card); return; }
   if (t.closest('.card-menu')) { openCardMenu(t.closest('.card-menu'), card); return; }
   if (t.closest('.add-link')) { linkDialog({ cardId: card.id }); return; }
   const linkEl = t.closest('.link');
   if (linkEl) {
-    if (editing) { e.preventDefault(); linkDialog({ linkId: linkEl.dataset.id }); }
+    if (cardEditing(card.id)) { e.preventDefault(); linkDialog({ linkId: linkEl.dataset.id }); }
     else if (linkEl.getAttribute('href') === '#') e.preventDefault();
     return;
   }
-  if (editing && t.closest('.card-title')) cardSettings(card);
+  if (cardEditing(card.id) && t.closest('.card-title')) cardSettings(card);
 });
 
 tabsEl.addEventListener('click', (e) => {
@@ -917,8 +930,23 @@ tabsEl.addEventListener('dblclick', (e) => {
   if (tab) pageDialog(findPage(tab.dataset.page));
 });
 
-$('#editBtn').addEventListener('click', () => { editing = !editing; render(); });
-$('#editDone').addEventListener('click', () => { editing = false; render(); });
+function setEditing(on) {
+  editing = on;
+  editingCards.clear();
+  render();
+}
+
+function toggleCardEdit(card) {
+  if (editingCards.has(card.id)) editingCards.delete(card.id);
+  else {
+    editingCards.add(card.id);
+    if (card.collapsed) { card.collapsed = false; save(); } // on ne modifie pas une carte repliée
+  }
+  renderBoard();
+}
+
+$('#editBtn').addEventListener('click', () => setEditing(!editing));
+$('#editDone').addEventListener('click', () => setEditing(false));
 $('#menuBtn').addEventListener('click', (e) => openMainMenu(e.currentTarget));
 
 /* ---------- Glisser-déposer (souris et tactile) ---------- */
@@ -1361,10 +1389,11 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (drag) { endDrag(); return; }
     closeMenu();
+    if (editingCards.size && !dlg.open) { editingCards.clear(); renderBoard(); }
   }
   if (dlg.open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
   if (e.key === '/') { e.preventDefault(); topbar.classList.add('searching'); searchIn.focus(); }
-  else if (e.key === 'e' || e.key === 'E') { editing = !editing; render(); }
+  else if (e.key === 'e' || e.key === 'E') setEditing(!editing);
 });
 
 /* ---------- Export ---------- */

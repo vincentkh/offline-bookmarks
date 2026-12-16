@@ -216,16 +216,18 @@ body.resizing-cols, body.resizing-cols * { cursor: col-resize !important; user-s
   font-size: 14px; font-weight: 650;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-body.editing .card-title { cursor: text; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
+body.editing .card-title, .card-editing .card-title { cursor: text; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
 .chev { width: 28px; height: 28px; }
 .chev svg { transition: transform 0.15s; }
 .card.collapsed .chev svg { transform: rotate(-90deg); }
 .count { color: var(--muted); font-size: 12px; background: var(--hover); padding: 1px 8px; border-radius: 999px; }
-.card-menu { width: 30px; height: 30px; }
+.card-menu, .card-edit { width: 30px; height: 30px; }
+.card.card-editing { outline: 2px dashed var(--accent); outline-offset: 2px; }
 
 @media (hover: hover) {
-  .card-menu { opacity: 0; transition: opacity 0.12s; }
-  .card:hover .card-menu, .card-menu:focus-visible, body.editing .card-menu { opacity: 1; }
+  .card-menu, .card-edit { opacity: 0; transition: opacity 0.12s; }
+  .card:hover .card-menu, .card-menu:focus-visible, body.editing .card-menu,
+  .card:hover .card-edit, .card-edit:focus-visible, .card-edit[aria-pressed="true"], .card-editing .card-menu { opacity: 1; }
 }
 
 /* ---------- Liens ---------- */
@@ -248,8 +250,8 @@ body.editing .card-title { cursor: text; text-decoration: underline dotted var(-
 }
 .link:hover { background: var(--hover); }
 .link:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-body.editing .link { box-shadow: inset 0 0 0 1px transparent; }
-body.editing .link:hover { box-shadow: inset 0 0 0 1px var(--border); }
+body.editing .link, .card-editing .link { box-shadow: inset 0 0 0 1px transparent; }
+body.editing .link:hover, .card-editing .link:hover { box-shadow: inset 0 0 0 1px var(--border); }
 .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .ico {
@@ -287,7 +289,7 @@ body.editing .link:hover { box-shadow: inset 0 0 0 1px var(--border); }
 .add-link { width: calc(100% - 12px); margin: 0 6px 8px; }
 .add-card { width: 100%; padding: 12px; border-radius: var(--radius); }
 .add-link .i svg, .add-card .i svg { width: 15px; height: 15px; }
-body.editing .add-link, body.editing .add-card { display: flex; }
+body.editing .add-link, body.editing .add-card, .card-editing .add-link { display: flex; }
 .add-link:hover, .add-card:hover { color: var(--accent); border-color: var(--accent); }
 
 .wallpaper { display: none; position: fixed; inset: 0; z-index: -1; pointer-events: none; }

@@ -7,7 +7,7 @@ import {
   parseRepo, seal, sealBytes, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
-const APP_VERSION = '17'; // le même que VERSION dans sw.js (vérifié par npm test)
+const APP_VERSION = '18'; // le même que VERSION dans sw.js (vérifié par npm test)
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
@@ -495,6 +495,14 @@ function renderLink(link) {
     'data-id': link.id,
     title: [link.title, link.url, addedLabel(link)].filter(Boolean).join('\n'),
   }, iconFor(link), h('span', { class: 'label' }, displayTitle(link)));
+}
+
+/** Vrai si ce clic termine une sélection du titre du lien (appuyer, glisser, relâcher) : le lien ne
+ * s'ouvre pas. Un clic sans glisser l'ouvre, même sur un titre déjà sélectionné. */
+function endsSelection(linkEl) {
+  const from = selecting;
+  selecting = null;
+  return from?.link === linkEl && from.moved && !getSelection().isCollapsed;
 }
 
 function flash(id) {
@@ -1140,7 +1148,7 @@ board.addEventListener('click', (e) => {
   const linkEl = t.closest('.link');
   if (linkEl) {
     if (cardEditing(card.id)) { e.preventDefault(); linkDialog({ linkId: linkEl.dataset.id }); }
-    else if (linkEl.getAttribute('href') === '#') e.preventDefault();
+    else if (linkEl.getAttribute('href') === '#' || endsSelection(linkEl)) e.preventDefault();
     return;
   }
   if (t.closest('.card-title, .count')) {
@@ -1187,6 +1195,16 @@ $('#menuBtn').addEventListener('click', (e) => openMainMenu(e.currentTarget));
 let pending = null; // appui en cours, pas encore un déplacement
 let drag = null; // déplacement en cours
 let suppressClickUntil = 0;
+let selecting = null; // sur PC, appui sur le titre d'un lien : sélection du texte, pas un déplacement
+let selfDrag = false; // un texte sélectionné de la page est en train d'être glissé
+
+/* Sur PC, le titre d'un lien se sélectionne (appuyer et glisser) : on déplace le lien par son
+ * icône ou par l'espace libre à côté du titre. En mode édition, on l'attrape n'importe où. */
+const fineMouse = matchMedia('(hover: hover) and (pointer: fine)');
+function startsSelection(e, linkEl) {
+  if (!linkEl || e.pointerType !== 'mouse' || !fineMouse.matches || !e.target.closest('.label')) return false;
+  return !cardEditing(linkEl.closest('.card')?.dataset.id);
+}
 
 function blockTouchScroll(e) {
   if (drag) e.preventDefault();
@@ -1198,6 +1216,9 @@ document.addEventListener('pointerdown', (e) => {
   cancelPending();
   if (e.target.closest('button, input, select, textarea, dialog, .menu')) return;
   const linkEl = e.target.closest('#board .link');
+  selecting = null;
+  selfDrag = false;
+  if (startsSelection(e, linkEl)) { selecting = { link: linkEl, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, moved: false }; return; }
   const headEl = linkEl ? null : e.target.closest('#board .card-head');
   const el = linkEl ?? headEl?.closest('.card');
   if (!el) return;
@@ -1221,6 +1242,7 @@ document.addEventListener('pointerdown', (e) => {
 });
 
 window.addEventListener('pointermove', (e) => {
+  if (selecting?.pointerId === e.pointerId && Math.hypot(e.clientX - selecting.x0, e.clientY - selecting.y0) > MOUSE_TOLERANCE) selecting.moved = true;
   const p = drag ?? pending;
   if (!p || e.pointerId !== p.pointerId) return;
   p.x = e.clientX;
@@ -1270,6 +1292,7 @@ function startDrag() {
   pending = null;
   clearTimeout(p.timer);
   closeMenu();
+  getSelection()?.removeAllRanges();
   const r = p.el.getBoundingClientRect();
   let ghost;
   if (p.kind === 'link') {
@@ -1499,7 +1522,11 @@ function setExternalTarget(cardEl) {
   cardEl?.classList.add('drop-into');
 }
 
+board.addEventListener('dragstart', () => { selfDrag = true; });
+document.addEventListener('dragend', () => { selfDrag = false; }, true);
+
 document.addEventListener('dragover', (e) => {
+  if (selfDrag) return; // texte sélectionné dans la page : on peut le glisser vers une autre appli, pas sur une carte
   const types = [...(e.dataTransfer?.types ?? [])];
   if (types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; return; }
   const cardEl = e.target.closest?.('#board .card') ?? null;
@@ -1515,6 +1542,7 @@ document.addEventListener('dragleave', (e) => {
 });
 
 document.addEventListener('drop', (e) => {
+  if (selfDrag) { selfDrag = false; return; }
   const cardEl = externalTarget;
   setExternalTarget(null);
   const file = e.dataTransfer?.files?.[0];

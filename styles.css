@@ -266,6 +266,14 @@ body.editing .card-title, .card-editing .card-title { cursor: text; text-decorat
 body.editing .link, .card-editing .link { box-shadow: inset 0 0 0 1px transparent; }
 body.editing .link:hover, .card-editing .link:hover { box-shadow: inset 0 0 0 1px var(--border); }
 .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Sur PC, le titre d'un lien se sélectionne ; on déplace le lien par son icône (ou l'espace libre à côté). */
+@media (hover: hover) and (pointer: fine) {
+  #board .link .label { user-select: text; -webkit-user-select: text; }
+  #board .link .ico { cursor: grab; }
+  body.editing #board .link .label, #board .card-editing .link .label, body.dragging #board .link .label {
+    user-select: none; -webkit-user-select: none;
+  }
+}
 
 .ico {
   width: var(--icon); height: var(--icon); flex: none;

@@ -5,6 +5,9 @@ Aucune dépendance, aucun serveur à faire tourner : de simples fichiers statiqu
 
 - Des **pages** (Perso, Pro…) découpées en **colonnes** de **cartes**, chaque carte contient des liens.
 - **Glisser-déposer** des liens d'une carte à l'autre, et des cartes d'une colonne à l'autre.
+  Sur PC, on attrape un lien par son icône (ou l'espace libre à côté de son titre) : appuyer sur
+  le titre et glisser **sélectionne son texte**, sans ouvrir le lien ; un simple clic l'ouvre.
+  En mode édition, on attrape un lien n'importe où.
   Sur téléphone : appui long, puis glisser. Lâcher un élément sur l'onglet d'une page l'y envoie
   (ou le survoler un instant pour ouvrir la page et le placer précisément).
 - **Réglages par carte** : taille des icônes, taille du texte, affichage en liste ou en grille.

@@ -221,13 +221,23 @@ body.editing .card-title, .card-editing .card-title { cursor: text; text-decorat
 .chev svg { transition: transform 0.15s; }
 .card.collapsed .chev svg { transform: rotate(-90deg); }
 .count { color: var(--muted); font-size: 12px; background: var(--hover); padding: 1px 8px; border-radius: 999px; }
-.card-menu, .card-edit { width: 30px; height: 30px; }
+.card-actions { display: flex; align-items: center; gap: 2px; flex: none; }
+.card-menu, .card-edit, .card-add { width: 30px; height: 30px; }
 .card.card-editing { outline: 2px dashed var(--accent); outline-offset: 2px; }
 
+/* Avec une souris, les boutons de la carte apparaissent au survol, par-dessus la fin du titre :
+   cachés, ils ne prennent pas de place, et les titres des colonnes étroites restent lisibles. */
 @media (hover: hover) {
-  .card-menu, .card-edit { opacity: 0; transition: opacity 0.12s; }
-  .card:hover .card-menu, .card-menu:focus-visible, body.editing .card-menu,
-  .card:hover .card-edit, .card-edit:focus-visible, .card-edit[aria-pressed="true"], .card-editing .card-menu { opacity: 1; }
+  .card-head { position: relative; }
+  .card-actions {
+    position: absolute; right: 5px; top: 5px; bottom: 1px;
+    padding-left: 18px;
+    background: linear-gradient(to right, transparent, var(--card) 16px);
+    opacity: 0; pointer-events: none; transition: opacity 0.12s;
+  }
+  .card:hover .card-actions, .card-actions:focus-within, .card-editing .card-actions, body.editing .card-actions {
+    opacity: 1; pointer-events: auto;
+  }
 }
 
 /* ---------- Liens ---------- */

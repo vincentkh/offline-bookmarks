@@ -404,15 +404,17 @@ function renderCard(card) {
       h('button', { type: 'button', class: 'icon-btn chev', title: card.collapsed ? 'Déplier' : 'Replier', 'aria-expanded': String(!card.collapsed), html: I.chevron }),
       h('h2', { class: 'card-title' }, card.title || 'Sans titre'),
       card.collapsed ? h('span', { class: 'count' }, card.links.length) : null,
-      editing ? null : h('button', {
-        type: 'button',
-        class: 'icon-btn card-edit',
-        title: alone ? 'Terminer la modification de cette carte' : 'Modifier les liens de cette carte',
-        'aria-label': alone ? 'Terminer la modification de cette carte' : 'Modifier les liens de cette carte',
-        'aria-pressed': String(alone),
-        html: I.pencil,
-      }),
-      h('button', { type: 'button', class: 'icon-btn card-menu', title: 'Options de la carte', 'aria-label': 'Options de la carte', html: I.dots })),
+      h('span', { class: 'card-actions' },
+        h('button', { type: 'button', class: 'icon-btn card-add', title: 'Ajouter un lien à cette carte', 'aria-label': 'Ajouter un lien à cette carte', html: I.plus }),
+        editing ? null : h('button', {
+          type: 'button',
+          class: 'icon-btn card-edit',
+          title: alone ? 'Terminer la modification de cette carte' : 'Modifier les liens de cette carte',
+          'aria-label': alone ? 'Terminer la modification de cette carte' : 'Modifier les liens de cette carte',
+          'aria-pressed': String(alone),
+          html: I.pencil,
+        }),
+        h('button', { type: 'button', class: 'icon-btn card-menu', title: 'Options de la carte', 'aria-label': 'Options de la carte', html: I.dots }))),
     card.collapsed ? null : h('div', { class: 'links ' + card.view }, card.links.map(renderLink)),
     card.collapsed ? null : h('button', { type: 'button', class: 'add-link' }, h('span', { class: 'i', html: I.plus }), 'Ajouter un lien'));
 }
@@ -949,6 +951,7 @@ board.addEventListener('click', (e) => {
   if (!card) return;
   if (t.closest('.chev')) { toggleCollapse(card); return; }
   if (t.closest('.card-edit')) { toggleCardEdit(card); return; }
+  if (t.closest('.card-add')) { linkDialog({ cardId: card.id }); return; }
   if (t.closest('.card-menu')) { openCardMenu(t.closest('.card-menu'), card); return; }
   if (t.closest('.add-link')) { linkDialog({ cardId: card.id }); return; }
   const linkEl = t.closest('.link');

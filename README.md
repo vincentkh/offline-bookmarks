@@ -86,7 +86,7 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   téléphone) passe cette carte seule en mode édition : toucher un de ses liens ouvre sa fiche, son
   titre ouvre ses réglages, et « Ajouter un lien » apparaît. Re-toucher le crayon (ou Échap) pour
   terminer.
-- **Archivage automatique d'une carte** : bouton ⋯ de la carte → **Titre, taille et affichage…** →
+- **Archivage automatique d'une carte** : bouton ⋯ de la carte → **Paramètres…** →
   « Archiver les liens ajoutés depuis plus de N jours » (N au choix, de 1 à 3650). Les liens plus
   anciens quittent la carte et passent dans ses archives : bouton ⋯ → **Liens archivés (N)…** pour
   les voir, les ouvrir, les **restaurer** (ils reviennent en haut de la carte, avec la date du jour) ou les supprimer.
@@ -98,8 +98,9 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   50 premiers ; les adresses de courriel sont ignorées). Les navigateurs n'ouvrent qu'un onglet par
   clic tant que le site n'a pas le droit d'ouvrir des pop-ups : l'appli explique alors comment
   l'autoriser, puis ouvre les liens restants.
-- **Réglages d'une carte** : bouton ⋯ de la carte → **Titre, taille et affichage…**. Les curseurs
-  s'appliquent en direct ; « Appliquer ces réglages à toute la page » les recopie sur les autres cartes.
+- **Paramètres d'une carte** (titre, tailles, liste ou grille, archivage) : bouton ⋯ de la carte →
+  **Paramètres…**. Les curseurs s'appliquent en direct ; « Appliquer ces réglages à toute la page »
+  les recopie sur les autres cartes.
 - **Pages** : le `+` à côté des onglets en crée une (ou menu ⋮ → **Nouvelle page**) ;
   menu ⋮ → **Supprimer la page « … »…** supprime la page affichée, après confirmation
   (« Annuler » dans la notification pour revenir en arrière) ; si c'était la dernière, une page

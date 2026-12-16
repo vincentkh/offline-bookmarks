@@ -556,7 +556,7 @@ function openCardMenu(anchor, card) {
   const openLabel = total === 1 ? 'Ouvrir le lien' : total > MAX_OPEN ? `Ouvrir les ${MAX_OPEN} premiers liens` : `Ouvrir les ${total} liens`;
   openMenu(anchor, [
     total && { label: openLabel, icon: I.external, hint: total > MAX_OPEN ? `sur ${total}` : '', fn: () => openLinks(webUrls(card).slice(0, MAX_OPEN), total) },
-    { label: 'Titre, taille et affichage…', icon: I.sliders, fn: () => cardSettings(card) },
+    { label: 'Paramètres…', icon: I.sliders, fn: () => cardSettings(card) },
     (card.archiveAfter || card.archived?.length) && {
       label: `Liens archivés (${card.archived?.length ?? 0})…`,
       icon: I.archive,
@@ -892,7 +892,7 @@ function cardSettings(card) {
     'Ils quittent la carte mais restent consultables : bouton ⋯ → Liens archivés. Un lien sans date d’ajout compte à partir d’aujourd’hui.');
 
   openDialog({
-    title: 'Modifier la carte',
+    title: 'Paramètres de la carte',
     sheet: true,
     body: [
       field('Titre', titleIn),
@@ -2591,7 +2591,7 @@ function archiveDialog(card) {
     body: [
       h('p', { class: 'field-hint' }, card.archiveAfter
         ? `Archivage automatique : liens ajoutés depuis plus de ${plural(card.archiveAfter, 'jour')}. Date affichée : date d’ajout.`
-        : 'Archivage automatique désactivé pour cette carte (réglable dans Titre, taille et affichage).'),
+        : 'Archivage automatique désactivé pour cette carte (à activer dans ⋯ → Paramètres…).'),
       undoRow,
       list,
       clearBtn,

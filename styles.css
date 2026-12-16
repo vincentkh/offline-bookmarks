@@ -390,6 +390,7 @@ dialog.sheet::backdrop { background: rgba(10, 14, 22, 0.12); }
 .dlg-body { display: flex; flex-direction: column; gap: 14px; padding: 10px 18px; overflow: auto; }
 .dlg-body p { margin: 0; }
 .dlg-note { font-size: 13px; color: var(--muted); background: var(--hover); border-radius: 8px; padding: 8px 10px; }
+.dlg-meta { margin: 0; font-size: 12px; color: var(--muted); }
 .dlg-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 12px 18px 16px; }
 
 .btn {

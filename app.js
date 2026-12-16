@@ -455,7 +455,7 @@ function renderLink(link) {
     rel: 'noopener noreferrer',
     draggable: 'false',
     'data-id': link.id,
-    title: link.title ? `${link.title}\n${link.url}` : link.url,
+    title: [link.title, link.url, addedLabel(link)].filter(Boolean).join('\n'),
   }, iconFor(link), h('span', { class: 'label' }, displayTitle(link)));
 }
 
@@ -742,6 +742,7 @@ function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved }
       h('details', { open: !!link?.icon },
         h('summary', null, 'Icône personnalisée'),
         field('Adresse de l’image', iconIn, 'Laisser vide pour utiliser l’icône du site.')),
+      link ? h('p', { class: 'dlg-meta' }, addedLabel(link)) : null,
     ],
     actions: [
       link && { label: 'Supprimer', kind: 'danger', fn: () => deleteLink(link) },
@@ -2445,6 +2446,8 @@ function syncSetupDialog() {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const shortDate = (t) => (t ? new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+/** Date d'ajout d'un lien, affichée au survol et dans sa fiche. */
+const addedLabel = (link) => (link.addedAt ? `Ajouté le ${shortDate(link.addedAt)}` : 'Date d’ajout inconnue');
 
 function autoArchive() {
   if (userBusy()) { setTimeout(autoArchive, 5000); return; } // une modification est en cours : plus tard

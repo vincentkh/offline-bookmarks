@@ -66,9 +66,10 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
 
 ## Utilisation
 
-- **Ouvrir un lien** : un clic (il s'ouvre dans un nouvel onglet).
+- **Ouvrir un lien** : un clic (il s'ouvre dans un nouvel onglet). Le survol d'un lien affiche son
+  titre, son adresse et sa date d'ajout.
 - **Mode édition** : le crayon en haut (ou la touche `E`). Toucher un lien ouvre sa fiche
-  (adresse, titre, carte, icône personnalisée, suppression) ; toucher le titre d'une carte ouvre
+  (adresse, titre, carte, icône personnalisée, date d'ajout, suppression) ; toucher le titre d'une carte ouvre
   ses réglages. Des boutons « Ajouter un lien » et « Nouvelle carte » apparaissent.
 - **Plier / déplier une carte** : un clic sur son titre (ou sur la flèche). En mode édition, le
   titre ouvre plutôt les réglages de la carte.

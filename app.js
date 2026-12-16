@@ -10,6 +10,7 @@ const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
 const WIDTH_LIMITS = [0.25, 4]; // largeur relative d'une colonne
+const ARCHIVE_DAYS = [1, 3650]; // archivage automatique : liens ajoutés depuis plus de N jours
 const MAX_OPEN = 50; // « Ouvrir tous les liens » d'une carte : au plus 50 onglets d'un coup
 const COL_MIN_PX = 150; // largeur minimale d'une colonne élargie ou rétrécie à la main
 const LONG_PRESS_MS = 280;
@@ -33,6 +34,7 @@ const I = {
   upload: '<svg viewBox="0 0 24 24"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>',
   globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
   cloud: '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.1 9.6 4.2 4.2 0 0 0 7 18z"/></svg>',
+  archive: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/></svg>',
   external: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
   pencil: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19.5 8.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="M14.5 7.5l3 3"/></svg>',
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
@@ -83,8 +85,8 @@ function normalizeUrl(input) {
 
 /* ---------- Données ---------- */
 
-function newLink(url, title = '', icon = '') {
-  const link = { id: uid(), url, title };
+function newLink(url, title = '', icon = '', addedAt = Date.now()) {
+  const link = { id: uid(), url, title, addedAt };
   if (icon) link.icon = icon;
   return link;
 }
@@ -120,10 +122,14 @@ function defaultState() {
   return { app: 'favoris', version: 1, settings: { theme: 'auto' }, activePage: perso.id, pages: [perso, pro] };
 }
 
+const validTime = (t) => Number.isFinite(t) && t > 0;
+
 function normLink(l) {
   if (!l || typeof l.url !== 'string' || !l.url.trim()) return null;
   const link = { id: l.id, url: l.url.trim(), title: typeof l.title === 'string' ? l.title : '' };
   if (typeof l.icon === 'string' && l.icon.trim()) link.icon = l.icon.trim();
+  if (validTime(l.addedAt)) link.addedAt = l.addedAt; // date d'ajout (ms), pour l'archivage automatique
+  if (validTime(l.archivedAt)) link.archivedAt = l.archivedAt;
   return link;
 }
 
@@ -136,6 +142,8 @@ function normCard(c) {
     textSize: clamp(c.textSize, LIMITS.text, 14),
     collapsed: !!c.collapsed,
     links: (Array.isArray(c.links) ? c.links : []).map(normLink).filter(Boolean),
+    ...(c.archiveAfter ? { archiveAfter: clamp(c.archiveAfter, ARCHIVE_DAYS, 30) } : {}),
+    ...(Array.isArray(c.archived) && c.archived.length ? { archived: c.archived.map(normLink).filter(Boolean) } : {}),
   };
 }
 
@@ -172,7 +180,7 @@ function normalize(raw) {
   };
   for (const p of pages) {
     fixId(p);
-    for (const c of p.columns.flat()) { fixId(c); c.links.forEach(fixId); }
+    for (const c of p.columns.flat()) { fixId(c); c.links.forEach(fixId); c.archived?.forEach(fixId); }
   }
   const theme = ['auto', 'light', 'dark'].includes(raw.settings?.theme) ? raw.settings.theme : 'auto';
   const activePage = pages.some((p) => p.id === raw.activePage) ? raw.activePage : pages[0].id;
@@ -516,6 +524,12 @@ function openCardMenu(anchor, card) {
     total && { label: openLabel, icon: I.external, hint: total > MAX_OPEN ? `sur ${total}` : '', fn: () => openLinks(webUrls(card).slice(0, MAX_OPEN), total) },
     { label: 'Ajouter un lien', icon: I.plus, fn: () => linkDialog({ cardId: card.id }) },
     { label: 'Titre, taille et affichage…', icon: I.sliders, fn: () => cardSettings(card) },
+    (card.archiveAfter || card.archived?.length) && {
+      label: `Liens archivés (${card.archived?.length ?? 0})…`,
+      icon: I.archive,
+      hint: card.archiveAfter ? `après ${card.archiveAfter} j` : '',
+      fn: () => archiveDialog(card),
+    },
     { label: card.collapsed ? 'Déplier' : 'Replier', icon: I.chevron, fn: () => toggleCollapse(card) },
     '-',
     { label: 'Supprimer la carte', icon: I.trash, danger: true, fn: () => deleteCard(card) },
@@ -827,6 +841,23 @@ function cardSettings(card) {
     applyBtn.textContent = 'Appliqué à toutes les cartes de la page ✓';
   });
 
+  // Archivage automatique des liens de cette carte, au-delà de N jours après leur ajout.
+  const archiveOn = h('input', { type: 'checkbox', checked: !!card.archiveAfter });
+  const daysIn = h('input', { type: 'number', class: 'days', min: ARCHIVE_DAYS[0], max: ARCHIVE_DAYS[1], step: 1, inputmode: 'numeric', value: card.archiveAfter ?? 30, disabled: !card.archiveAfter, 'aria-label': 'Nombre de jours' });
+  const setArchive = () => {
+    daysIn.disabled = !archiveOn.checked;
+    if (archiveOn.checked) card.archiveAfter = clamp(daysIn.value, ARCHIVE_DAYS, 30);
+    else delete card.archiveAfter;
+    saveSoon();
+  };
+  archiveOn.addEventListener('change', setArchive);
+  daysIn.addEventListener('input', () => { if (daysIn.value) setArchive(); });
+  daysIn.addEventListener('change', () => { daysIn.value = clamp(daysIn.value, ARCHIVE_DAYS, 30); setArchive(); });
+  const archiveField = field('Archivage automatique',
+    h('div', { class: 'archive-row' },
+      h('label', { class: 'check' }, archiveOn, 'Archiver les liens ajoutés depuis plus de'), daysIn, h('span', null, 'jours')),
+    'Ils quittent la carte mais restent consultables : bouton ⋯ → Liens archivés. Un lien sans date d’ajout compte à partir d’aujourd’hui.');
+
   openDialog({
     title: 'Modifier la carte',
     sheet: true,
@@ -836,6 +867,7 @@ function cardSettings(card) {
       field('Taille des icônes', range(LIMITS.icon, 2, card.iconSize, (v) => { card.iconSize = v; patch(); })),
       field('Taille du texte', range(LIMITS.text, 1, card.textSize, (v) => { card.textSize = v; patch(); })),
       applyBtn,
+      archiveField,
     ],
     actions: [
       { label: 'Supprimer la carte', kind: 'danger', fn: () => deleteCard(card) },
@@ -845,6 +877,7 @@ function cardSettings(card) {
       if (!card.title.trim()) card.title = 'Sans titre';
       save();
       render();
+      autoArchive();
     },
   });
   const el = cardEl();
@@ -1414,12 +1447,13 @@ function runSearch() {
   hits = [];
   for (const page of state.pages) {
     for (const card of page.columns.flat()) {
-      for (const link of card.links) {
+      for (const link of [...card.links, ...(card.archived ?? [])]) {
         const title = fold(displayTitle(link));
         const hay = `${title} ${fold(link.url)} ${fold(card.title)}`;
         if (terms.every((t) => hay.includes(t))) {
-          const score = title.startsWith(q) ? 3 : title.includes(q) ? 2 : 1;
-          hits.push({ page, card, link, score });
+          const archived = !!link.archivedAt;
+          const score = (title.startsWith(q) ? 3 : title.includes(q) ? 2 : 1) - (archived ? 0.5 : 0);
+          hits.push({ page, card, link, score, archived });
         }
       }
     }
@@ -1437,7 +1471,7 @@ function runSearch() {
         iconFor(r.link),
         h('span', { class: 'r-main' },
           h('span', { class: 'r-title' }, displayTitle(r.link)),
-          h('span', { class: 'r-sub' }, `${r.page.name} › ${r.card.title} · ${hostOf(r.link.url)}`))))
+          h('span', { class: 'r-sub' }, `${r.page.name} › ${r.card.title}${r.archived ? ' (archives)' : ''} · ${hostOf(r.link.url)}`))))
     : [h('div', { class: 'r-empty' }, 'Aucun résultat')]));
   results.hidden = false;
 }
@@ -1525,7 +1559,10 @@ function exportHtml() {
     lines.push(`  <DT><H3>${esc(page.name)}</H3>`, '  <DL><p>');
     for (const card of page.columns.flat()) {
       lines.push(`    <DT><H3>${esc(card.title)}</H3>`, '    <DL><p>');
-      for (const link of card.links) lines.push(`      <DT><A HREF="${esc(link.url)}">${esc(displayTitle(link))}</A>`);
+      for (const link of card.links) {
+        const added = link.addedAt ? ` ADD_DATE="${Math.floor(link.addedAt / 1000)}"` : '';
+        lines.push(`      <DT><A HREF="${esc(link.url)}"${added}>${esc(displayTitle(link))}</A>`);
+      }
       lines.push('    </DL><p>');
     }
     lines.push('  </DL><p>');
@@ -1564,7 +1601,7 @@ function freshIds(page) {
   delete page.sync;
   for (const card of page.columns.flat()) {
     card.id = uid();
-    for (const link of card.links) link.id = uid();
+    for (const link of [...card.links, ...(card.archived ?? [])]) link.id = uid();
   }
   return page;
 }
@@ -1624,7 +1661,8 @@ function parseBookmarkTree(text) {
           if (cols > 0) folder.columns = cols;
           node.folders.push(folder);
         } else if (a) {
-          node.links.push({ url: a.getAttribute('href').trim(), title: a.textContent.trim() });
+          const added = Number(a.getAttribute('add_date')) * 1000; // ADD_DATE : secondes depuis 1970
+          node.links.push({ url: a.getAttribute('href').trim(), title: a.textContent.trim(), addedAt: validTime(added) ? added : undefined });
         }
       }
     };
@@ -1639,7 +1677,7 @@ const IMPORTABLE = /^(https?|ftp|file|mailto):/i;
 
 function cardFromLinks(title, links) {
   const card = newCard(title);
-  for (const l of links) if (IMPORTABLE.test(l.url)) card.links.push(newLink(l.url, l.title));
+  for (const l of links) if (IMPORTABLE.test(l.url)) card.links.push(newLink(l.url, l.title, '', l.addedAt ?? Date.now()));
   return card.links.length ? card : null;
 }
 
@@ -2120,12 +2158,12 @@ function applyMerged(merged) {
   }
   for (const next of queue) result.push({ ...structuredClone(next), sync: true });
   // Une page locale ne doit pas réutiliser l'identifiant d'une carte ou d'un lien synchronisé.
-  const syncedIds = new Set(merged.pages.flatMap((p) => p.columns.flat().flatMap((c) => [c.id, ...c.links.map((l) => l.id)])));
+  const syncedIds = new Set(merged.pages.flatMap((p) => p.columns.flat().flatMap((c) => [c.id, ...[...c.links, ...(c.archived ?? [])].map((l) => l.id)])));
   for (const p of result) {
     if (p.sync) continue;
     for (const c of p.columns.flat()) {
       if (syncedIds.has(c.id)) c.id = uid();
-      for (const l of c.links) if (syncedIds.has(l.id)) l.id = uid();
+      for (const l of [...c.links, ...(c.archived ?? [])]) if (syncedIds.has(l.id)) l.id = uid();
     }
   }
   applyingRemote = true;
@@ -2402,6 +2440,129 @@ function syncSetupDialog() {
   });
 }
 
+/* ---------- Archivage automatique ----------
+ * Une carte peut archiver d'elle-même ses liens ajoutés depuis plus de `card.archiveAfter` jours.
+ * Les liens archivés passent dans `card.archived` : hors de la carte, mais consultables,
+ * restaurables, retrouvés par la recherche, sauvegardés et synchronisés. */
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const shortDate = (t) => (t ? new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+
+function autoArchive() {
+  if (userBusy()) { setTimeout(autoArchive, 5000); return; } // une modification est en cours : plus tard
+  const now = Date.now();
+  const moved = [];
+  let stamped = false;
+  for (const page of state.pages) {
+    for (const card of page.columns.flat()) {
+      if (!card.archiveAfter) continue;
+      const limit = now - card.archiveAfter * DAY_MS;
+      const keep = [];
+      for (const link of card.links) {
+        if (!link.addedAt) { link.addedAt = now; stamped = true; } // date inconnue : on compte à partir d'aujourd'hui
+        if (link.addedAt < limit) (card.archived ??= []).push({ ...link, archivedAt: now });
+        else keep.push(link);
+      }
+      if (keep.length < card.links.length) {
+        moved.push({ card, count: card.links.length - keep.length });
+        card.links = keep;
+      }
+    }
+  }
+  if (!moved.length && !stamped) return;
+  save();
+  if (!moved.length) return;
+  render();
+  const total = moved.reduce((n, m) => n + m.count, 0);
+  const where = moved.length === 1 ? ` dans « ${moved[0].card.title} »` : '';
+  toast(`${plural(total, 'lien')} archivé${total > 1 ? 's' : ''}${where}`,
+    moved.length === 1 ? { label: 'Voir', fn: () => archiveDialog(moved[0].card) } : undefined);
+}
+
+function restoreArchived(card, linkId) {
+  const i = card.archived?.findIndex((l) => l.id === linkId) ?? -1;
+  if (i < 0) return;
+  const [link] = card.archived.splice(i, 1);
+  delete link.archivedAt;
+  link.addedAt = Date.now(); // sinon il repartirait aussitôt aux archives
+  card.links.push(link);
+  if (!card.archived.length) delete card.archived;
+  save();
+  render();
+}
+
+function archiveDialog(card) {
+  const list = h('div', { class: 'archive-list' });
+  const undoRow = h('p', { class: 'archive-undo', hidden: true });
+  const clearBtn = h('button', { type: 'button', class: 'btn danger' }, 'Tout supprimer');
+  let removed = null; // dernière suppression, pour « Annuler »
+  const current = () => findCard(card.id)?.card ?? card;
+
+  const paint = () => {
+    const c = current();
+    const items = [...(c.archived ?? [])].sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0) || (b.addedAt ?? 0) - (a.addedAt ?? 0));
+    clearBtn.hidden = !items.length;
+    list.replaceChildren(...(items.length ? items.map((l) => h('div', { class: 'archive-item' },
+      h('a', { class: 'archive-link', href: safeHref(l.url), target: '_blank', rel: 'noopener noreferrer', title: l.url },
+        iconFor(l), h('span', { class: 'label' }, displayTitle(l))),
+      h('span', { class: 'archive-date', title: `Ajouté le ${shortDate(l.addedAt)}, archivé le ${shortDate(l.archivedAt)}` }, shortDate(l.addedAt)),
+      h('button', { type: 'button', class: 'btn small', onclick: () => { restoreArchived(c, l.id); paint(); } }, 'Restaurer'),
+      h('button', {
+        type: 'button', class: 'icon-btn', title: 'Supprimer définitivement', 'aria-label': `Supprimer définitivement « ${displayTitle(l)} »`, html: I.trash,
+        onclick: () => {
+          const i = c.archived.findIndex((x) => x.id === l.id);
+          removed = { card: c, links: c.archived.splice(i, 1), at: i };
+          if (!c.archived.length) delete c.archived;
+          save();
+          undoRow.replaceChildren(`« ${displayTitle(l)} » supprimé. `, h('button', { type: 'button', class: 'linkish', onclick: undo }, 'Annuler'));
+          undoRow.hidden = false;
+          paint();
+        },
+      })))
+      : [h('p', { class: 'field-hint' }, 'Aucun lien archivé pour l’instant.')]));
+  };
+  const undo = () => {
+    if (!removed) return;
+    (removed.card.archived ??= []).splice(removed.at, 0, ...removed.links);
+    removed = null;
+    undoRow.hidden = true;
+    save();
+    paint();
+  };
+  clearBtn.addEventListener('click', () => {
+    const c = current();
+    if (clearBtn.dataset.confirm !== '1') {
+      clearBtn.dataset.confirm = '1';
+      const count = c.archived?.length ?? 0;
+      clearBtn.textContent = count === 1 ? 'Confirmer : supprimer le lien' : `Confirmer : supprimer les ${count} liens`;
+      return;
+    }
+    removed = { card: c, links: c.archived ?? [], at: 0 };
+    delete c.archived;
+    save();
+    undoRow.replaceChildren(`${plural(removed.links.length, 'lien')} supprimé${removed.links.length > 1 ? 's' : ''}. `, h('button', { type: 'button', class: 'linkish', onclick: undo }, 'Annuler'));
+    undoRow.hidden = false;
+    clearBtn.dataset.confirm = '';
+    clearBtn.textContent = 'Tout supprimer';
+    paint();
+  });
+  paint();
+
+  openDialog({
+    title: `Archives de « ${card.title || 'Sans titre'} »`,
+    sheet: true,
+    body: [
+      h('p', { class: 'field-hint' }, card.archiveAfter
+        ? `Archivage automatique : liens ajoutés depuis plus de ${plural(card.archiveAfter, 'jour')}. Date affichée : date d’ajout.`
+        : 'Archivage automatique désactivé pour cette carte (réglable dans Titre, taille et affichage).'),
+      undoRow,
+      list,
+      clearBtn,
+    ],
+    actions: [{ label: 'Fermer', kind: 'primary', submit: true }],
+  });
+}
+
 /* ---------- Démarrage ---------- */
 
 window.addEventListener('storage', (e) => {
@@ -2490,3 +2651,6 @@ render();
 applyWallpaper();
 handleShare();
 startSync();
+autoArchive();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) autoArchive(); });
+setInterval(() => { if (!document.hidden) autoArchive(); }, 60 * 60 * 1000);

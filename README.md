@@ -20,6 +20,7 @@ Aucune dépendance, aucun serveur à faire tourner : de simples fichiers statiqu
 | `index.html`            | la page                                                               |
 | `app.js`                | toute la logique (affichage, glisser-déposer, import, export)        |
 | `sync-core.js`          | synchronisation : chiffrement, échanges avec GitHub, fusion           |
+| `tests/`                | tests de la synchronisation (`npm test`, Node 20 ou plus)             |
 | `styles.css`            | l'apparence, téléphone compris                                        |
 | `sw.js`                 | le service worker : garde l'appli et les icônes pour le hors ligne    |
 | `manifest.webmanifest`  | rend l'appli installable (écran d'accueil, fenêtre à part)            |
@@ -78,6 +79,14 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   téléphone) passe cette carte seule en mode édition : toucher un de ses liens ouvre sa fiche, son
   titre ouvre ses réglages, et « Ajouter un lien » apparaît. Re-toucher le crayon (ou Échap) pour
   terminer.
+- **Archivage automatique d'une carte** : bouton ⋯ de la carte → **Titre, taille et affichage…** →
+  « Archiver les liens ajoutés depuis plus de N jours » (N au choix, de 1 à 3650). Les liens plus
+  anciens quittent la carte et passent dans ses archives : bouton ⋯ → **Liens archivés (N)…** pour
+  les voir, les ouvrir, les **restaurer** (ils repartent alors de la date du jour) ou les supprimer.
+  La recherche les retrouve aussi, avec la mention « (archives) ». Chaque lien garde sa date d'ajout ;
+  à l'import d'un export start.me ou de navigateur, c'est la date d'origine (`ADD_DATE`) ; un lien
+  sans date compte à partir du jour où l'archivage est activé. L'archivage se fait à l'ouverture de
+  l'appli, au retour sur l'appli et toutes les heures ; il est sauvegardé et synchronisé.
 - **Ouvrir tous les liens d'une carte** : bouton ⋯ de la carte → **Ouvrir les … liens** (au plus les
   50 premiers ; les adresses de courriel sont ignorées). Les navigateurs n'ouvrent qu'un onglet par
   clic tant que le site n'a pas le droit d'ouvrir des pop-ups : l'appli explique alors comment

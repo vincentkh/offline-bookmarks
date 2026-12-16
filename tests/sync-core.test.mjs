@@ -1,0 +1,182 @@
+// Tests du cœur de synchro (fusion, chiffrement, client GitHub), sans navigateur.
+// Lancer depuis le dossier de l'appli : node tests/sync-core.test.mjs   (Node 20 ou plus)
+import assert from 'node:assert/strict';
+import {
+  mergeDocs, canonical, seal, unseal, newKdf, keyFromPassphrase, WrongKeyError, parseRepo, githubClient, GitHubError,
+} from '../sync-core.js';
+
+const link = (id, url, title = id) => ({ id, url, title });
+const card = (id, links, title = id) => ({ id, title, view: 'list', iconSize: 18, textSize: 14, collapsed: false, links });
+const page = (id, columns, name = id) => ({ id, name, columnCount: columns.length, columns });
+const clone = (x) => structuredClone(x);
+const titles = (doc) => doc.pages.map((p) => `${p.name}:` + p.columns.map((col) => col.map((c) => `${c.title}[${c.links.map((l) => l.title).join(',')}]`).join(' ')).join(' | '));
+
+const base = {
+  pages: [page('P1', [[card('C1', [link('L1', 'https://a'), link('L2', 'https://b')])], [card('C2', [link('L3', 'https://c')])]], 'Perso')],
+  detached: {},
+};
+
+let n = 0;
+const test = (name, fn) => { fn(); n++; console.log('ok -', name); };
+
+test('local seul modifié : la fusion rend le local', () => {
+  const local = clone(base); local.pages[0].columns[0][0].links.push(link('L4', 'https://d'));
+  assert.equal(canonical(mergeDocs(base, local, clone(base), true)), canonical(local));
+});
+
+test('ajouts des deux côtés : on garde les deux', () => {
+  const local = clone(base); local.pages[0].columns[0][0].links.push(link('L4', 'https://d', 'local'));
+  const remote = clone(base); remote.pages[0].columns[1][0].links.push(link('L5', 'https://e', 'remote'));
+  assert.deepEqual(titles(mergeDocs(base, local, remote, false)), ['Perso:C1[L1,L2,local] | C2[L3,remote]']);
+});
+
+test('suppression d’un côté, rien de l’autre : supprimé', () => {
+  const local = clone(base); local.pages[0].columns[0][0].links.splice(0, 1);
+  assert.deepEqual(titles(mergeDocs(base, local, clone(base), false)), ['Perso:C1[L2] | C2[L3]']);
+});
+
+test('suppression d’un côté, insertion au-dessus de l’autre : reste supprimé', () => {
+  const local = clone(base); local.pages[0].columns[0][0].links.splice(1, 1);
+  const remote = clone(base); remote.pages[0].columns[0][0].links.unshift(link('L0', 'https://z'));
+  assert.deepEqual(titles(mergeDocs(base, local, remote, false)), ['Perso:C1[L0,L1] | C2[L3]']);
+});
+
+test('supprimé d’un côté, renommé de l’autre : gardé', () => {
+  const local = clone(base); local.pages[0].columns[0][0].links.splice(0, 1);
+  const remote = clone(base); remote.pages[0].columns[0][0].links[0].title = 'renommé';
+  assert.deepEqual(titles(mergeDocs(base, local, remote, true)), ['Perso:C1[renommé,L2] | C2[L3]']);
+});
+
+test('même champ modifié des deux côtés : le plus récent gagne', () => {
+  const local = clone(base); local.pages[0].columns[0][0].links[0].title = 'local';
+  const remote = clone(base); remote.pages[0].columns[0][0].links[0].title = 'remote';
+  assert.equal(mergeDocs(base, local, remote, true).pages[0].columns[0][0].links[0].title, 'local');
+  assert.equal(mergeDocs(base, local, remote, false).pages[0].columns[0][0].links[0].title, 'remote');
+});
+
+test('champs différents modifiés de chaque côté : les deux repris', () => {
+  const local = clone(base); local.pages[0].columns[0][0].links[0].title = 'nouveau titre';
+  const remote = clone(base); remote.pages[0].columns[0][0].links[0].url = 'https://nouvelle';
+  const l = mergeDocs(base, local, remote, false).pages[0].columns[0][0].links[0];
+  assert.deepEqual([l.title, l.url], ['nouveau titre', 'https://nouvelle']);
+});
+
+test('lien déplacé d’un côté, carte renommée de l’autre', () => {
+  const local = clone(base); const moved = local.pages[0].columns[0][0].links.shift(); local.pages[0].columns[1][0].links.push(moved);
+  const remote = clone(base); remote.pages[0].columns[0][0].title = 'Outils';
+  assert.deepEqual(titles(mergeDocs(base, local, remote, false)), ['Perso:Outils[L2] | C2[L3,L1]']);
+});
+
+test('carte supprimée d’un côté, lien ajouté dedans de l’autre : la carte revient', () => {
+  const local = clone(base); local.pages[0].columns[1] = [];
+  const remote = clone(base); remote.pages[0].columns[1][0].links.push(link('L9', 'https://new'));
+  assert.deepEqual(titles(mergeDocs(base, local, remote, true)), ['Perso:C1[L1,L2] | C2[L9]']);
+});
+
+test('page retirée de la synchro : disparaît du document, reste listée comme détachée', () => {
+  assert.deepEqual(mergeDocs(base, { pages: [], detached: { P1: 123 } }, clone(base), true), { pages: [], detached: { P1: 123 } });
+});
+
+test('page détachée puis re-cochée : de nouveau synchronisée', () => {
+  const b = { pages: [], detached: { P1: 1 } };
+  const m = mergeDocs(b, { pages: [clone(base.pages[0])], detached: {} }, clone(b), true);
+  assert.deepEqual(Object.keys(m.detached), []);
+  assert.equal(m.pages.length, 1);
+});
+
+test('premier envoi (pas de base) : union', () => {
+  const local = { pages: [page('A', [[card('CA', [link('LA', 'https://a')])]])], detached: {} };
+  const remote = { pages: [page('B', [[card('CB', [link('LB', 'https://b')])]])], detached: {} };
+  assert.deepEqual(mergeDocs(null, local, remote, true).pages.map((p) => p.id).sort(), ['A', 'B']);
+});
+
+test('colonnes réduites d’un côté, carte ajoutée en colonne 2 de l’autre', () => {
+  const local = clone(base); local.pages[0].columnCount = 1; local.pages[0].columns = [[...local.pages[0].columns[0], ...local.pages[0].columns[1]]];
+  const remote = clone(base); remote.pages[0].columns[1].push(card('C3', [link('L7', 'https://x')]));
+  const m = mergeDocs(base, local, remote, false);
+  assert.equal(m.pages[0].columnCount, 1);
+  assert.deepEqual(m.pages[0].columns[0].map((c) => c.id).sort(), ['C1', 'C2', 'C3']);
+});
+
+test('largeurs de colonnes : reprises si cohérentes, ignorées sinon', () => {
+  const local = clone(base); local.pages[0].widths = [2, 1];
+  const remote = clone(base); remote.pages[0].columns[0][0].title = 'renommée';
+  const m = mergeDocs(base, local, remote, false);
+  assert.deepEqual(m.pages[0].widths, [2, 1]);
+  assert.equal(m.pages[0].columns[0][0].title, 'renommée');
+  const remote2 = clone(base); remote2.pages[0].columnCount = 1; remote2.pages[0].columns = [[...remote2.pages[0].columns[0], ...remote2.pages[0].columns[1]]];
+  const m2 = mergeDocs(base, local, remote2, false);
+  assert.equal(m2.pages[0].columnCount, 1);
+  assert.equal(m2.pages[0].widths, undefined);
+});
+
+test('archivage : lien archivé d’un côté, renommé de l’autre ; réglage de la carte repris', () => {
+  const b = clone(base); b.pages[0].columns[0][0].links.forEach((l, i) => { l.addedAt = 1000 + i; });
+  const local = clone(b);
+  const c = local.pages[0].columns[0][0];
+  c.archiveAfter = 30;
+  c.archived = [{ ...c.links.shift(), archivedAt: 5000 }];
+  const remote = clone(b); remote.pages[0].columns[0][0].links[0].title = 'renommé';
+  const mc = mergeDocs(b, local, remote, false).pages[0].columns[0][0];
+  assert.equal(mc.archiveAfter, 30);
+  assert.deepEqual(mc.links.map((l) => l.id), ['L2']);
+  assert.deepEqual(mc.archived.map((l) => [l.id, l.title, l.archivedAt, l.addedAt]), [['L1', 'renommé', 5000, 1000]]);
+});
+
+test('archivage : restauré d’un côté (nouvelle date), rien de l’autre', () => {
+  const b = clone(base); const cb = b.pages[0].columns[0][0];
+  cb.archived = [{ ...cb.links.shift(), addedAt: 1, archivedAt: 2 }];
+  const local = clone(b); const cl = local.pages[0].columns[0][0];
+  const [l] = cl.archived.splice(0, 1); delete l.archivedAt; l.addedAt = 9; cl.links.push(l); delete cl.archived;
+  const mc = mergeDocs(b, local, clone(b), false).pages[0].columns[0][0];
+  assert.deepEqual(mc.links.map((x) => [x.id, x.addedAt, x.archivedAt]), [['L2', undefined, undefined], ['L1', 9, undefined]]);
+  assert.equal(mc.archived, undefined);
+});
+
+test('canonical ignore l’ordre des clés de detached', () => {
+  assert.equal(canonical({ pages: [], detached: { b: 1, a: 2 } }), canonical({ pages: [], detached: { a: 2, b: 1 } }));
+});
+
+test('parseRepo', () => {
+  assert.equal(parseRepo('compte/depot-prive'), 'compte/depot-prive');
+  assert.equal(parseRepo(' https://github.com/compte/depot-prive.git '), 'compte/depot-prive');
+  assert.equal(parseRepo('pas un dépôt'), '');
+});
+
+const kdf = newKdf();
+const key = await keyFromPassphrase('cheval correct', kdf);
+const env = await seal(key, kdf, base);
+assert.equal(JSON.stringify(env).includes('https://a'), false, 'le contenu doit être illisible');
+assert.deepEqual(await unseal(key, env), base);
+await assert.rejects(unseal(await keyFromPassphrase('mauvais', kdf), env), WrongKeyError);
+console.log('ok - chiffrement : aller-retour, contenu illisible, mauvais mot de passe refusé'); n++;
+
+let stored = null;
+let sha = 0;
+const fakeFetch = async (url, opts) => {
+  const path = new URL(url).pathname;
+  const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
+  if (opts.headers.Authorization !== 'Bearer t') return reply(401, {});
+  if (path === '/repos/o/r') return reply(200, { private: true, permissions: { push: true } });
+  if (path === '/repos/o/r/contents/favoris-sync.json') {
+    if (opts.method === 'GET') return stored ? reply(200, { sha: String(sha), size: 10, content: stored }) : reply(404, {});
+    const body = JSON.parse(opts.body);
+    if (stored && body.sha !== String(sha)) return reply(409, {});
+    stored = body.content;
+    sha++;
+    return reply(200, { content: { sha: String(sha) } });
+  }
+  return reply(404, {});
+};
+const gh = githubClient({ token: 't', repo: 'o/r', api: 'https://fake', fetchImpl: fakeFetch });
+assert.equal(await gh.read(), null);
+const s1 = await gh.write(env, null);
+const back = await gh.read();
+assert.equal(back.sha, s1);
+assert.deepEqual(back.envelope, env);
+await assert.rejects(gh.write(env, 'ancien'), (e) => e instanceof GitHubError && e.status === 409);
+await assert.rejects(githubClient({ token: 'x', repo: 'o/r', api: 'https://fake', fetchImpl: fakeFetch }).read(), (e) => e.status === 401);
+await assert.rejects(githubClient({ token: 't', repo: 'o/absent', api: 'https://fake', fetchImpl: fakeFetch }).read(), (e) => e.status === 404);
+console.log('ok - client GitHub : fichier absent, écriture, lecture, conflit, clé refusée, dépôt absent'); n++;
+
+console.log(`\n${n} tests réussis`);

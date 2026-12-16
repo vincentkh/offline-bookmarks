@@ -1,0 +1,9 @@
+{
+  "name": "offline-bookmarks",
+  "private": true,
+  "type": "module",
+  "description": "Favoris : des cartes de liens, hors ligne, sans dépendance.",
+  "scripts": {
+    "test": "node tests/sync-core.test.mjs"
+  }
+}

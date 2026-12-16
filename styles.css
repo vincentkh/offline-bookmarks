@@ -308,6 +308,16 @@ body.has-wallpaper .wallpaper { display: block; }
 body.has-wallpaper .empty-page, body.has-wallpaper .edit-banner { text-shadow: 0 1px 3px var(--card); }
 .wallpaper-preview { height: 96px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg) center / cover no-repeat; }
 .dlg-part { display: flex; flex-direction: column; gap: 14px; }
+.archive-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.archive-row .days { width: 5.5em; }
+.archive-list { display: flex; flex-direction: column; gap: 2px; max-height: 50vh; overflow: auto; --icon: 18px; --text-size: 14px; }
+.archive-item { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 0; }
+.archive-link { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; color: var(--text); text-decoration: none; }
+.archive-link:hover .label { text-decoration: underline; }
+.archive-date { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.archive-undo { font-size: 13px; color: var(--muted); }
+.btn.small { padding: 4px 10px; font-size: 13px; }
+.linkish { border: 0; background: none; padding: 0; color: var(--accent); cursor: pointer; text-decoration: underline; }
 .help-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
 .tab-sync { display: inline-grid; margin-left: 5px; vertical-align: -2px; color: var(--muted); }
 .tab-sync svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; }

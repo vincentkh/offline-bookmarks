@@ -156,11 +156,16 @@ export function githubClient({ token, repo, api = 'https://api.github.com', fetc
 export function cleanLink(l) {
   const link = { id: l.id, url: l.url, title: l.title ?? '' };
   if (l.icon) link.icon = l.icon;
+  if (l.addedAt) link.addedAt = l.addedAt;
+  if (l.archivedAt) link.archivedAt = l.archivedAt;
   return link;
 }
 
 export function cleanCard(c) {
-  return { id: c.id, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed, links: c.links.map(cleanLink) };
+  const card = { id: c.id, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed, links: c.links.map(cleanLink) };
+  if (c.archiveAfter) card.archiveAfter = c.archiveAfter;
+  if (c.archived?.length) card.archived = c.archived.map(cleanLink);
+  return card;
 }
 
 export function cleanPage(p) {
@@ -192,8 +197,13 @@ function flatten(doc) {
   (doc?.pages ?? []).forEach((p, order) => {
     P.set(p.id, { order, name: p.name, columnCount: p.columnCount, widths: Array.isArray(p.widths) ? p.widths.join(' ') : '' });
     p.columns.forEach((col, ci) => col.forEach((c, pos) => {
-      C.set(c.id, { page: p.id, col: ci, pos, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed });
-      c.links.forEach((l, lpos) => L.set(l.id, { card: c.id, pos: lpos, url: l.url, title: l.title ?? '', icon: l.icon ?? '' }));
+      C.set(c.id, { page: p.id, col: ci, pos, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed, archiveAfter: c.archiveAfter ?? 0 });
+      // Liens actifs et liens archivés : même table, `archived` dit dans quelle liste ils vont.
+      const link = (archived) => (l, lpos) => L.set(l.id, {
+        card: c.id, pos: lpos, archived, url: l.url, title: l.title ?? '', icon: l.icon ?? '', addedAt: l.addedAt ?? 0, archivedAt: l.archivedAt ?? 0,
+      });
+      c.links.forEach(link(false));
+      (c.archived ?? []).forEach(link(true));
     }));
   });
   return { P, C, L };
@@ -241,11 +251,16 @@ function rebuild(P, C, L) {
     const page = pageById.get(c.page);
     if (!page) continue;
     const card = { id, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: c.collapsed, links: [] };
+    if (c.archiveAfter) card.archiveAfter = c.archiveAfter;
     page.columns[Math.min(c.col, page.columnCount - 1)].push(card);
     cards.set(id, card);
   }
   for (const [id, l] of [...L].sort(byPos('pos'))) {
-    cards.get(l.card)?.links.push(cleanLink({ id, url: l.url, title: l.title, icon: l.icon }));
+    const card = cards.get(l.card);
+    if (!card) continue;
+    const link = cleanLink({ id, url: l.url, title: l.title, icon: l.icon, addedAt: l.addedAt, archivedAt: l.archived ? l.archivedAt : 0 });
+    if (l.archived) (card.archived ??= []).push(link);
+    else card.links.push(link);
   }
   return pages;
 }

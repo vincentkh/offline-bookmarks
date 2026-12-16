@@ -176,6 +176,74 @@ test('fond d’écran : valeurs illisibles écartées, canonical en tient compte
   assert.equal(canonical({ ...clone(base), wallpaper: null }), canonical(base));
 });
 
+// Cartes d'événements.
+const ev = (id, date, text = id, extra = {}) => ({ id, date, text, ...extra });
+const evCard = (id, events, title = id) => ({ ...card(id, [], title), kind: 'events', events });
+const evBase = {
+  pages: [page('P1', [[card('C1', [link('L1', 'https://a')])], [evCard('E', [ev('e1', '2026-12-19', 'MEP'), ev('e2', '2026-12-22', 'Astreinte', { end: '2026-12-29' })])]], 'Perso')],
+  detached: {},
+};
+// L'ordre des événements dans la carte ne compte pas : l'appli les affiche par date.
+const evs = (doc) => doc.pages[0].columns[1][0].events.map((e) => `${e.text}@${e.date}${e.end ? `→${e.end}` : ''}${e.archivedAt ? '(passé)' : ''}`)
+  .sort((a, b) => a.split('@')[1].localeCompare(b.split('@')[1]));
+/** Ce qu'écrit la version 19 : ni `kind` ni `events` (cleanCard d'alors). */
+const asV19 = (doc) => {
+  const d = clone(doc);
+  for (const p of d.pages) for (const c of p.columns.flat()) { delete c.kind; delete c.events; }
+  return d;
+};
+
+test('événements : ajout, modification et suppression de chaque côté', () => {
+  const local = clone(evBase); local.pages[0].columns[1][0].events.push(ev('e3', '2027-01-05', 'Réunion'));
+  local.pages[0].columns[1][0].events[0].text = 'MEP v4.2';
+  const remote = clone(evBase); remote.pages[0].columns[1][0].events.splice(1, 1);
+  remote.pages[0].columns[1][0].events.push(ev('e4', '2027-01-10', 'Congés'));
+  const merged = mergeDocs(evBase, local, remote, false);
+  assert.deepEqual(evs(merged), ['MEP v4.2@2026-12-19', 'Réunion@2027-01-05', 'Congés@2027-01-10']);
+  assert.equal(merged.pages[0].columns[1][0].kind, 'events');
+});
+
+test('événements : passé d’un côté, renommé de l’autre ; dates de fin reprises', () => {
+  const local = clone(evBase); local.pages[0].columns[1][0].events[0].archivedAt = 5;
+  const remote = clone(evBase); remote.pages[0].columns[1][0].events[0].text = 'MEP finale';
+  remote.pages[0].columns[1][0].events[1].end = '2026-12-30';
+  assert.deepEqual(evs(mergeDocs(evBase, local, remote, true)), ['MEP finale@2026-12-19(passé)', 'Astreinte@2026-12-22→2026-12-30']);
+});
+
+test('événements : une version 19 qui réécrit le fichier ne les efface pas', () => {
+  // L'appareil en version 19 ajoute un lien et réécrit le document, sans les événements.
+  const remote = asV19(evBase); remote.pages[0].columns[0][0].links.push(link('L9', 'https://v19'));
+  const local = clone(evBase); local.pages[0].columns[1][0].events.push(ev('e3', '2027-01-05', 'Réunion'));
+  const merged = mergeDocs(evBase, local, remote, false);
+  assert.deepEqual(evs(merged), ['MEP@2026-12-19', 'Astreinte@2026-12-22→2026-12-29', 'Réunion@2027-01-05']);
+  assert.deepEqual(merged.pages[0].columns[0][0].links.map((l) => l.id), ['L1', 'L9']);
+  assert.equal(merged.pages[0].columns[1][0].kind, 'events');
+  assert.notEqual(canonical(merged), canonical(remote), 'le document doit être réécrit avec ses événements');
+  // Côté version 19 elle-même : sa fusion à elle ignore `events`… et la nôtre les retrouve ensuite.
+  const again = mergeDocs(merged, clone(merged), asV19(merged), false);
+  assert.deepEqual(evs(again), evs(merged));
+});
+
+test('événements : carte vide d’événements gardée telle quelle, même relue sans `events`', () => {
+  const empty = { pages: [page('P1', [[evCard('E', [])]], 'Perso')], detached: {} };
+  const merged = mergeDocs(empty, clone(empty), asV19(empty), false);
+  assert.equal(merged.pages[0].columns[0][0].kind, 'events');
+  assert.deepEqual(merged.pages[0].columns[0][0].events, []);
+});
+
+test('événements : carte supprimée d’un côté, événement ajouté de l’autre : la carte revient, avec lui', () => {
+  const local = clone(evBase); local.pages[0].columns[1].splice(0, 1);
+  const remote = clone(evBase); remote.pages[0].columns[1][0].events.push(ev('e3', '2027-01-05', 'Réunion'));
+  const merged = mergeDocs(evBase, local, remote, true);
+  assert.equal(merged.pages[0].columns[1][0].kind, 'events');
+  assert.deepEqual(evs(merged), ['Réunion@2027-01-05']); // comme pour les liens : le reste part avec la carte
+});
+
+test('événements : tous supprimés d’un côté (liste vide), rien de l’autre : supprimés', () => {
+  const local = clone(evBase); local.pages[0].columns[1][0].events = [];
+  assert.deepEqual(mergeDocs(evBase, local, clone(evBase), false).pages[0].columns[1][0].events, []);
+});
+
 test('canonical ignore l’ordre des clés de detached', () => {
   assert.equal(canonical({ pages: [], detached: { b: 1, a: 2 } }), canonical({ pages: [], detached: { a: 2, b: 1 } }));
 });
@@ -315,5 +383,20 @@ assert.deepEqual(await unseal(key, (await gh2.readAt('c1')).envelope), v1);
 assert.deepEqual(await unseal(key, (await gh2.readAt('c2')).envelope), v2);
 assert.equal(await gh2.readAt('inconnu'), null);
 console.log('ok - client GitHub : versions du fichier listées page par page, fichier relu à une version donnée'); n++;
+
+// Fichiers en clair (rappels, script de la tâche planifiée) : UTF-8 aller-retour, conflit.
+files.clear();
+assert.equal(await gm.readPush(), null);
+const pushData = { app: 'favoris-push', v: 1, devices: { a: { name: 'téléphone', days: ['2026-12-18'] } } };
+const ps1 = await gm.writePush(pushData, null);
+assert.deepEqual((await gm.readPush()).data, pushData);
+await assert.rejects(gm.writePush(pushData, null), (e) => e.status === 409);
+await gm.writePush({ ...pushData, devices: {} }, ps1);
+assert.deepEqual((await gm.readPush()).data.devices, {});
+await gm.writeText('.github/workflows/rappels.yml', 'name: Rappels — été\n', null, 'essai');
+assert.equal((await gm.readText('.github/workflows/rappels.yml')).text, 'name: Rappels — été\n');
+assert.equal(await gm.readText('absent.txt'), null);
+assert.equal((await gm.checkRepo()).defaultBranch, 'main');
+console.log('ok - client GitHub : fichiers en clair en UTF-8 (rappels, script), conflit signalé'); n++;
 
 console.log(`\n${n} tests réussis`);

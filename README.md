@@ -15,6 +15,8 @@ Aucune dépendance, aucun serveur à faire tourner : de simples fichiers statiqu
   Entrée ou un clic ailleurs enregistre, Échap annule, « ⋯ » ouvre la fiche complète du lien
   (adresse, icône, carte). Un titre vidé reprend le nom du site.
 - **Réglages par carte** : taille des icônes, taille du texte, affichage en liste ou en grille.
+- **Cartes d'événements** : des dates à ne pas oublier (astreinte, mise en production…), avec une
+  notification la veille et le jour même, même appli fermée (voir « Rappels des événements »).
 - **Partager → Favoris** sur Android pour ajouter un lien depuis n'importe quelle appli.
 - **Fond d'écran** : une couleur ou une image, comme sur start.me.
 - **Synchronisation** facultative entre appareils, page par page, chiffrée, via un dépôt GitHub privé.
@@ -29,7 +31,7 @@ Aucune dépendance, aucun serveur à faire tourner : de simples fichiers statiqu
 | `sync-core.js`          | synchronisation : chiffrement, échanges avec GitHub, fusion           |
 | `tests/`                | tests de la synchronisation (`npm test`, Node 20 ou plus)             |
 | `styles.css`            | l'apparence, téléphone compris                                        |
-| `sw.js`                 | le service worker : garde l'appli et les icônes pour le hors ligne    |
+| `sw.js`                 | le service worker : garde l'appli et les icônes pour le hors ligne, montre les rappels des événements |
 | `manifest.webmanifest`  | rend l'appli installable (écran d'accueil, fenêtre à part)            |
 | `icons/`                | l'icône de l'appli                                                    |
 
@@ -137,7 +139,15 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   enregistrées plusieurs fois, liens archivés compris : « Voir » montre le lien dans sa carte, la
   corbeille supprime un exemplaire (après confirmation). Deux adresses comptent comme identiques à
   http/https, « www. », majuscules et « / » final près.
-- **Rien n'est supprimé sans confirmation** : un lien, une carte, une page, un lien archivé, ou
+- **Cartes d'événements** : **Nouvelle carte**, type **Événements**. Chaque événement a une date,
+  un dernier jour facultatif (« Jusqu'au », pour une astreinte ou des congés) et une description.
+  Ils sont triés par date, avec « Aujourd'hui », « En cours », « Demain » ou « Dans N j » ; repliée,
+  la carte garde son compteur en couleur. Toucher un événement ouvre sa fiche (modifier, supprimer
+  après confirmation). Le lendemain de son dernier jour, il passe dans bouton ⋯ → **Événements
+  passés** : « Modifier » lui donne une nouvelle date (il revient dans la carte), la corbeille le
+  supprime. Les rappels se règlent dans bouton ⋯ → **Rappels…** (voir plus bas). On ne peut pas
+  glisser de lien dans une carte d'événements.
+- **Rien n'est supprimé sans confirmation** : un lien, un événement, une carte, une page, un lien archivé, ou
   toutes les pages lors d'un import « Tout remplacer ». Ensuite, le bouton « Annuler » de la
   notification revient encore en arrière.
 
@@ -205,6 +215,44 @@ puis cocher les pages à synchroniser. Une page peut aussi être cochée dans sa
   est retirée du dépôt quand on en change. Pour garder un fond propre à un appareil, décocher
   **Fond d'écran** dans sa fenêtre Synchronisation : il ne l'envoie plus et ne reçoit plus celui
   des autres.
+
+## Rappels des événements
+
+La veille d'un événement, une notification « Demain : … », puis le jour même « Aujourd'hui : … »
+(pour une astreinte de plusieurs jours : la veille et le premier jour). Réglages : bouton ⋯ d'une
+carte d'événements → **Rappels…**.
+
+- **Favoris ouvert** : **Autoriser les notifications**, sur chaque appareil. Les rappels dus
+  s'affichent à l'ouverture, au retour sur l'appli et toutes les 10 minutes, une fois chacun. Sans
+  notifications, ils apparaissent en bas de l'écran de Favoris.
+- **Même quand Favoris est fermé** : il faut la synchronisation, car c'est ton dépôt GitHub de
+  synchro qui envoie les rappels, grâce à une tâche planifiée (GitHub Actions) :
+  1. Sur chaque appareil : **Activer sur cet appareil** (les notifications sont demandées au besoin).
+  2. Une seule fois : **Ouvrir GitHub avec le fichier prêt**, puis **Commit changes…** sur la page
+     GitHub. Cela ajoute `.github/workflows/favoris-rappels.yml` au dépôt de synchro (la clé d'accès
+     de l'appli n'a pas le droit d'écrire ce dossier). À défaut : **Copier le contenu**, puis dans
+     le dépôt Add file → Create new file, ce nom de fichier, et coller.
+  3. Pour essayer : dans le dépôt de synchro, onglet **Actions** → **Rappels Favoris** → **Run
+     workflow**. Chaque appareil activé reçoit une notification (« rien de prévu » s'il n'a aucun
+     rappel aujourd'hui).
+
+  Chaque matin vers **7 h 45** (heure de l'appareil, été comme hiver ; GitHub retarde parfois ses
+  tâches de quelques minutes à une heure), la tâche envoie une notification vide aux appareils
+  activés qui ont un rappel ce jour-là. Réveillé, le service worker de l'appareil relit ses
+  événements, et aussi le fichier synchronisé : un événement ajouté sur le PC est rappelé sur le
+  téléphone même si Favoris n'y a pas été rouvert entre-temps (s'il est sur une page synchronisée).
+  Deux exécutions par jour, environ une minute chacune : à peu près 60 minutes par mois sur les
+  2 000 offertes par GitHub pour les dépôts privés.
+
+  Ce que reçoit le dépôt, **en clair** : `favoris-push.json`, avec pour chaque appareil activé son
+  genre (PC, téléphone…), son adresse de notification, son fuseau horaire et **les jours** où il a
+  un rappel, jamais les descriptions ; et la clé qui signe les envois, qui ne permet que d'envoyer
+  des notifications vides à ces appareils. `favoris-rappels.mjs` est le script de la tâche, écrit
+  et tenu à jour par l'appli. **Désactiver ici** retire l'appareil de ce fichier.
+
+Une version plus ancienne de Favoris (19 ou avant), encore ouverte sur un appareil pendant la mise
+à jour, ne montre pas les cartes d'événements mais ne peut pas effacer leurs événements de la synchro.
+Sur iPhone, Safari n'affiche les notifications que pour une appli installée sur l'écran d'accueil.
 
 ## Icônes des sites
 

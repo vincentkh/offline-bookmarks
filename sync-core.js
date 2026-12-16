@@ -8,6 +8,7 @@
  * Rien ici ne touche à la page : ce module peut être testé seul (Node 20+ ou navigateur). */
 
 export const SYNC_FILE = 'favoris-sync.json';
+export const PUSH_FILE = 'favoris-push.json'; // rappels des événements : en clair, sans aucune description
 export const wallpaperFile = (id) => `favoris-wallpaper-${id}.json`;
 const KDF_ITERATIONS = 600000;
 const enc = new TextEncoder();
@@ -146,6 +147,30 @@ export function githubClient({ token, repo, api = 'https://api.github.com', fetc
     return { sha: file.sha, envelope: JSON.parse(atob(content.replace(/\s+/g, ''))) };
   };
 
+  /** Fichier texte en clair (UTF-8) : null s'il n'existe pas, sinon { sha, text }. */
+  const getText = async (path) => {
+    let file;
+    try {
+      file = await request('GET', contents(path));
+    } catch (err) {
+      if (err.status === 404) return null;
+      throw err;
+    }
+    let content = file?.content ?? '';
+    if (!content && file?.size > 0) content = (await request('GET', `/repos/${repo}/git/blobs/${file.sha}`)).content;
+    return { sha: file.sha, text: dec.decode(fromB64(content)) };
+  };
+  /** Écrit un fichier texte ; lève GitHubError 409 si quelqu'un l'a modifié depuis `sha`. */
+  const putText = async (path, text, sha, message) => {
+    try {
+      const r = await request('PUT', contents(path), { message, content: toB64(enc.encode(text)), ...(sha ? { sha } : {}) });
+      return r.content.sha;
+    } catch (err) {
+      if (err.status === 409 || err.status === 422) throw new GitHubError(409, 'conflit');
+      throw err;
+    }
+  };
+
   /** L'entrée { name, sha } d'un fichier à la racine du dépôt, ou null. */
   const listed = async (name) => {
     const list = await request('GET', contents(''));
@@ -156,7 +181,11 @@ export function githubClient({ token, repo, api = 'https://api.github.com', fetc
     /** { private, canWrite } — 404 si le dépôt n'existe pas ou si la clé n'y a pas accès. */
     async checkRepo() {
       const r = await request('GET', `/repos/${repo}`);
-      return { private: r?.private === true, canWrite: r?.permissions ? !!(r.permissions.push || r.permissions.admin) : true };
+      return {
+        private: r?.private === true,
+        canWrite: r?.permissions ? !!(r.permissions.push || r.permissions.admin) : true,
+        defaultBranch: r?.default_branch || 'main',
+      };
     },
     /** null si le fichier n'existe pas encore, sinon { sha, envelope }. */
     async read() {
@@ -190,6 +219,14 @@ export function githubClient({ token, repo, api = 'https://api.github.com', fetc
     },
     /** Le fichier tel qu'il était à un commit : { sha, envelope }, ou null s'il n'existait pas. */
     readAt: (ref) => getFile(`${filePath}?ref=${encodeURIComponent(ref)}`),
+    readText: getText,
+    writeText: putText,
+    /** Le fichier des rappels : null s'il n'existe pas, sinon { sha, data }. */
+    async readPush() {
+      const file = await getText(PUSH_FILE);
+      return file && { sha: file.sha, data: JSON.parse(file.text) };
+    },
+    writePush: (data, sha) => putText(PUSH_FILE, `${JSON.stringify(data, null, 2)}\n`, sha, 'Favoris : rappels'),
     /** Fichier d'image de fond : nommé d'après son contenu, il n'est jamais réécrit. */
     readWallpaper: (id) => getFile(contents(wallpaperFile(id))),
     /** Envoie l'image ; un fichier déjà présent sous ce nom contient la même image : rien à faire. */
@@ -243,10 +280,25 @@ export function cleanLink(l) {
   return link;
 }
 
+/* Une carte d'événements (`kind: 'events'`) garde ses événements dans `events` : { id, date, end?,
+ * text, archivedAt? }, dates au format AAAA-MM-JJ. Une version de l'appli qui ne connaît pas les
+ * événements les retire du document en l'écrivant : à la fusion, une carte sans `events` veut dire
+ * « pas d'information » (on reprend ceux de la base), jamais « tous supprimés ». */
+export function cleanEvent(e) {
+  const ev = { id: e.id, date: e.date, text: e.text ?? '' };
+  if (e.end) ev.end = e.end;
+  if (e.archivedAt) ev.archivedAt = e.archivedAt;
+  return ev;
+}
+
 export function cleanCard(c) {
   const card = { id: c.id, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed, links: c.links.map(cleanLink) };
   if (c.archiveAfter) card.archiveAfter = c.archiveAfter;
   if (c.archived?.length) card.archived = c.archived.map(cleanLink);
+  if (c.kind === 'events') {
+    card.kind = 'events';
+    card.events = (c.events ?? []).map(cleanEvent);
+  }
   return card;
 }
 
@@ -276,10 +328,17 @@ function flatten(doc) {
   const P = new Map();
   const C = new Map();
   const L = new Map();
+  const E = new Map();
   (doc?.pages ?? []).forEach((p, order) => {
     P.set(p.id, { order, name: p.name, columnCount: p.columnCount, widths: Array.isArray(p.widths) ? p.widths.join(' ') : '' });
     p.columns.forEach((col, ci) => col.forEach((c, pos) => {
-      C.set(c.id, { page: p.id, col: ci, pos, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed, archiveAfter: c.archiveAfter ?? 0 });
+      C.set(c.id, {
+        page: p.id, col: ci, pos, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: !!c.collapsed,
+        archiveAfter: c.archiveAfter ?? 0, kind: c.kind === 'events' ? 'events' : '',
+      });
+      (c.events ?? []).forEach((e, epos) => E.set(e.id, {
+        card: c.id, pos: epos, date: e.date, end: e.end ?? '', text: e.text ?? '', archivedAt: e.archivedAt ?? 0,
+      }));
       // Liens actifs et liens archivés : même table, `archived` dit dans quelle liste ils vont.
       const link = (archived) => (l, lpos) => L.set(l.id, {
         card: c.id, pos: lpos, archived, url: l.url, title: l.title ?? '', icon: l.icon ?? '', addedAt: l.addedAt ?? 0, archivedAt: l.archivedAt ?? 0,
@@ -288,7 +347,25 @@ function flatten(doc) {
       (c.archived ?? []).forEach(link(true));
     }));
   });
-  return { P, C, L };
+  return { P, C, L, E };
+}
+
+/** Copie de `doc` où une carte sans `events` (écrite par une version qui ne les connaît pas)
+ * reprend la nature et les événements qu'elle avait dans la base. */
+function withKnownEvents(doc, base) {
+  if (!doc || !base) return doc;
+  const known = new Map();
+  for (const p of base.pages ?? []) for (const c of p.columns.flat()) if (Array.isArray(c.events)) known.set(c.id, c);
+  if (!known.size) return doc;
+  return {
+    ...doc,
+    pages: (doc.pages ?? []).map((p) => ({
+      ...p,
+      columns: p.columns.map((col) => col.map((c) => (Array.isArray(c.events) || !known.has(c.id)
+        ? c
+        : { ...c, kind: known.get(c.id).kind, events: known.get(c.id).events }))),
+    })),
+  };
 }
 
 const sameContent = (a, b) => Object.keys({ ...a, ...b }).every((k) => POSITION.has(k) || a[k] === b[k]);
@@ -320,7 +397,7 @@ function mergeMap(base, local, remote, preferLocal) {
 
 const byPos = (key) => ([idA, a], [idB, b]) => a[key] - b[key] || (idA < idB ? -1 : idA > idB ? 1 : 0);
 
-function rebuild(P, C, L) {
+function rebuild(P, C, L, E) {
   const pages = [...P].sort(byPos('order')).map(([id, p]) => {
     const page = { id, name: p.name, columnCount: p.columnCount, columns: Array.from({ length: p.columnCount }, () => []) };
     const widths = p.widths ? p.widths.split(' ').map(Number) : [];
@@ -334,6 +411,7 @@ function rebuild(P, C, L) {
     if (!page) continue;
     const card = { id, title: c.title, view: c.view, iconSize: c.iconSize, textSize: c.textSize, collapsed: c.collapsed, links: [] };
     if (c.archiveAfter) card.archiveAfter = c.archiveAfter;
+    if (c.kind === 'events') Object.assign(card, { kind: 'events', events: [] });
     page.columns[Math.min(c.col, page.columnCount - 1)].push(card);
     cards.set(id, card);
   }
@@ -344,6 +422,12 @@ function rebuild(P, C, L) {
     if (l.archived) (card.archived ??= []).push(link);
     else card.links.push(link);
   }
+  for (const [id, e] of [...E].sort(byPos('pos'))) {
+    const card = cards.get(e.card);
+    if (!card) continue;
+    card.kind = 'events';
+    (card.events ??= []).push(cleanEvent({ id, date: e.date, end: e.end, text: e.text, archivedAt: e.archivedAt }));
+  }
   return pages;
 }
 
@@ -351,20 +435,23 @@ const detachedMap = (doc) => new Map(Object.entries(doc?.detached ?? {}).map(([i
 
 export function mergeDocs(base, local, remote, preferLocal) {
   const fb = flatten(base);
-  const fl = flatten(local);
-  const fr = flatten(remote);
+  const fl = flatten(withKnownEvents(local, base));
+  const fr = flatten(withKnownEvents(remote, base));
   const P = mergeMap(fb.P, fl.P, fr.P, preferLocal);
   const C = mergeMap(fb.C, fl.C, fr.C, preferLocal);
   const L = mergeMap(fb.L, fl.L, fr.L, preferLocal);
+  const E = mergeMap(fb.E, fl.E, fr.E, preferLocal);
+  // Une carte d'événements le reste : une nature vide vient d'une version qui ne la connaît pas.
+  for (const [id, c] of C) if (!c.kind && [fl.C, fr.C, fb.C].some((m) => m.get(id)?.kind === 'events')) C.set(id, { ...c, kind: 'events' });
   const D = mergeMap(detachedMap(base), detachedMap(local), detachedMap(remote), preferLocal);
 
   // Un lien gardé dont la carte a disparu fait revenir la carte, et une carte gardée sa page.
   const revive = (id, ...maps) => maps.map((m) => m.get(id)).find(Boolean);
-  for (const l of L.values()) if (!C.has(l.card)) { const c = revive(l.card, fl.C, fr.C, fb.C); if (c) C.set(l.card, c); }
+  for (const l of [...L.values(), ...E.values()]) if (!C.has(l.card)) { const c = revive(l.card, fl.C, fr.C, fb.C); if (c) C.set(l.card, c); }
   for (const c of C.values()) if (!P.has(c.page)) { const p = revive(c.page, fl.P, fr.P, fb.P); if (p) P.set(c.page, p); }
   for (const id of D.keys()) P.delete(id);
 
-  const merged = { pages: rebuild(P, C, L), detached: Object.fromEntries([...D].map(([id, v]) => [id, v.at])) };
+  const merged = { pages: rebuild(P, C, L, E), detached: Object.fromEntries([...D].map(([id, v]) => [id, v.at])) };
   const wallpaper = newestWallpaper(local?.wallpaper, remote?.wallpaper);
   if (wallpaper) merged.wallpaper = wallpaper;
   return merged;

@@ -3,8 +3,8 @@
  * Synchronisation facultative, page par page, chiffrée, via un dépôt GitHub privé (sync-core.js). */
 
 import {
-  canonical, cleanPage, cleanWallpaper, contentId, githubClient, keyFromPassphrase, mergeDocs, newestWallpaper, newKdf,
-  parseRepo, seal, sealBytes, unseal, unsealBytes, WrongKeyError,
+  canonical, cleanPage, cleanWallpaper, contentId, fromB64, githubClient, keyFromPassphrase, mergeDocs, newestWallpaper, newKdf,
+  parseRepo, seal, sealBytes, toB64, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
 const APP_VERSION = '20'; // le même que VERSION dans sw.js (vérifié par npm test)
@@ -41,6 +41,7 @@ const I = {
   pencil: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19.5 8.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="M14.5 7.5l3 3"/></svg>',
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+  bell: '<svg viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4l2-2zM10 21h4"/></svg>',
 };
 
 /* ---------- Outils ---------- */
@@ -50,6 +51,21 @@ const uid = () => globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36
 const clamp = (v, [min, max], fallback) =>
   v === null || v === '' || !Number.isFinite(+v) ? fallback : Math.min(max, Math.max(min, Math.round(+v)));
 const plural = (n, word) => `${n} ${word}${n > 1 ? 's' : ''}`;
+const pad2 = (n) => String(n).padStart(2, '0');
+/** Jour local au format AAAA-MM-JJ (les dates des événements). */
+const dayOf = (d = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const parseDay = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (s, n) => { const d = parseDay(s); d.setDate(d.getDate() + n); return dayOf(d); };
+const daysBetween = (a, b) => Math.round((parseDay(b) - parseDay(a)) / 86400000);
+const validDay = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && dayOf(parseDay(s)) === s;
+/** Empreinte courte d'un texte (FNV-1a, 32 bits). */
+function hashText(text) {
+  let x = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) x = Math.imul(x ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return `${text.length}-${x.toString(36)}`;
+}
+const b64url = (bytes) => toB64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const fromB64url = (s) => fromB64(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '='));
 
 function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
@@ -136,6 +152,14 @@ function normLink(l) {
   return link;
 }
 
+function normEvent(e) {
+  if (!e || !validDay(e.date)) return null;
+  const ev = { id: e.id, date: e.date, text: typeof e.text === 'string' ? e.text.slice(0, 300) : '' };
+  if (validDay(e.end) && e.end > e.date) ev.end = e.end;
+  if (validTime(e.archivedAt)) ev.archivedAt = e.archivedAt;
+  return ev;
+}
+
 function normCard(c) {
   return {
     id: c.id,
@@ -147,6 +171,7 @@ function normCard(c) {
     links: (Array.isArray(c.links) ? c.links : []).map(normLink).filter(Boolean),
     ...(c.archiveAfter ? { archiveAfter: clamp(c.archiveAfter, ARCHIVE_DAYS, 30) } : {}),
     ...(Array.isArray(c.archived) && c.archived.length ? { archived: c.archived.map(normLink).filter(Boolean) } : {}),
+    ...(c.kind === 'events' ? { kind: 'events', events: (Array.isArray(c.events) ? c.events : []).map(normEvent).filter(Boolean) } : {}),
   };
 }
 
@@ -183,7 +208,7 @@ function normalize(raw) {
   };
   for (const p of pages) {
     fixId(p);
-    for (const c of p.columns.flat()) { fixId(c); c.links.forEach(fixId); c.archived?.forEach(fixId); }
+    for (const c of p.columns.flat()) { fixId(c); c.links.forEach(fixId); c.archived?.forEach(fixId); c.events?.forEach(fixId); }
   }
   const theme = ['auto', 'light', 'dark'].includes(raw.settings?.theme) ? raw.settings.theme : 'auto';
   const activePage = pages.some((p) => p.id === raw.activePage) ? raw.activePage : pages[0].id;
@@ -219,6 +244,7 @@ function save() {
     toast(`Enregistrement impossible : ${err.message}`);
   }
   if (!applyingRemote) localChanged();
+  mirrorReminders().catch(() => {}); // copie des événements pour le service worker (rappels)
   if (!persistAsked) {
     persistAsked = true;
     navigator.storage?.persist?.().catch(() => {});
@@ -268,7 +294,8 @@ function findLink(linkId) {
   return null;
 }
 
-const columnWeight = (col) => col.reduce((n, c) => n + 2 + (c.collapsed ? 0 : Math.min(c.links.length, SHOW_LINKS + 1)), 0);
+const columnWeight = (col) => col.reduce((n, c) => n + 2
+  + (c.collapsed ? 0 : Math.min(c.links.length + (c.events?.filter((e) => !e.archivedAt).length ?? 0), SHOW_LINKS + 1)), 0);
 const lightestColumn = (page) => page.columns.reduce((a, b) => (columnWeight(b) < columnWeight(a) ? b : a));
 
 function setColumnCount(page, n) {
@@ -439,6 +466,7 @@ function renderBoard() {
 }
 
 function renderCard(card) {
+  if (card.kind === 'events') return renderEventsCard(card);
   const alone = !editing && editingCards.has(card.id);
   return h('section', {
     class: 'card' + (card.collapsed ? ' collapsed' : '') + (alone ? ' card-editing' : ''),
@@ -640,6 +668,7 @@ window.addEventListener('resize', closeMenu);
 window.addEventListener('scroll', closeMenu, { passive: true });
 
 function openCardMenu(anchor, card) {
+  if (card.kind === 'events') { openEventsCardMenu(anchor, card); return; }
   const total = webUrls(card).length;
   const openLabel = total === 1 ? 'Ouvrir le lien' : total > MAX_OPEN ? `Ouvrir les ${MAX_OPEN} premiers liens` : `Ouvrir les ${total} liens`;
   openMenu(anchor, [
@@ -860,7 +889,7 @@ function range([min, max], step, value, onInput) {
 function cardSelect(selectedId) {
   const select = h('select');
   for (const p of state.pages) {
-    const cards = p.columns.flat();
+    const cards = p.columns.flat().filter(isLinkCard);
     if (!cards.length) continue;
     select.append(h('optgroup', { label: p.name },
       cards.map((c) => h('option', { value: c.id, selected: c.id === selectedId }, c.title || 'Sans titre'))));
@@ -871,14 +900,16 @@ function cardSelect(selectedId) {
 function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved } = {}) {
   const found = linkId ? findLink(linkId) : null;
   const link = found?.link;
-  if (!link && !state.pages.some((p) => p.columns.flat().length)) {
+  if (!link && !state.pages.some((p) => p.columns.flat().some(isLinkCard))) {
     const c = newCard('Divers');
     currentPage().columns[0].push(c);
     save();
     render();
     cardId = c.id;
   }
-  const defaultCard = found?.card.id ?? cardId ?? (currentPage().columns.flat()[0] ?? state.pages.flatMap((p) => p.columns.flat())[0]).id;
+  if (cardId && !isLinkCard(findCard(cardId)?.card)) cardId = undefined;
+  const defaultCard = found?.card.id ?? cardId
+    ?? (currentPage().columns.flat().find(isLinkCard) ?? state.pages.flatMap((p) => p.columns.flat()).find(isLinkCard)).id;
 
   const urlIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'exemple.fr ou https://…', value: link?.url ?? url, autofocus: !link && !url });
   const urlErr = h('span', { class: 'field-error', hidden: true }, 'Adresse invalide.');
@@ -954,10 +985,18 @@ function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved }
 }
 
 function cardDialog({ col } = {}) {
+  let kind = 'links';
   const titleIn = h('input', { type: 'text', placeholder: 'Ex. : Banque, Outils, Actualités…', autofocus: true });
+  const hint = h('span', { class: 'field-hint', hidden: true },
+    'Des dates à ne pas oublier (astreinte, mise en production…), avec un rappel la veille et le jour même.');
+  const type = segmented([['links', 'Liens'], ['events', 'Événements']], kind, (v) => {
+    kind = v;
+    hint.hidden = v !== 'events';
+    titleIn.placeholder = v === 'events' ? 'Ex. : Astreintes, MEP, Rendez-vous…' : 'Ex. : Banque, Outils, Actualités…';
+  });
   openDialog({
     title: 'Nouvelle carte',
-    body: [field('Titre', titleIn)],
+    body: [field('Type', h('div', { class: 'dlg-part' }, type, hint)), field('Titre', titleIn)],
     actions: [
       { label: 'Annuler' },
       {
@@ -966,11 +1005,17 @@ function cardDialog({ col } = {}) {
         submit: true,
         fn: () => {
           const page = currentPage();
-          const card = newCard(titleIn.value.trim() || 'Nouvelle carte', page.columns.flat()[0]);
+          const events = kind === 'events';
+          const card = newCard(titleIn.value.trim() || (events ? 'Événements' : 'Nouvelle carte'), page.columns.flat().find(isLinkCard));
+          if (events) Object.assign(card, { kind: 'events', events: [] });
           (col != null ? page.columns[col] : lightestColumn(page)).push(card);
           save();
           render();
           flash(card.id);
+          if (events) {
+            toast('Carte d’événements créée : + pour ajouter une date.',
+              notificationsOn() ? undefined : { label: 'Rappels…', fn: remindersDialog });
+          }
         },
       },
     ],
@@ -1022,16 +1067,20 @@ function cardSettings(card) {
       h('label', { class: 'check' }, archiveOn, 'Archiver les liens ajoutés depuis plus de'), daysIn, h('span', null, 'jours')),
     'Ils quittent la carte mais restent consultables : bouton ⋯ → Liens archivés. Un lien sans date d’ajout compte à partir d’aujourd’hui.');
 
+  const events = card.kind === 'events';
   openDialog({
     title: 'Paramètres de la carte',
     sheet: true,
     body: [
       field('Titre', titleIn),
-      field('Affichage', segmented([['list', 'Liste'], ['grid', 'Grille']], card.view, (v) => { card.view = v; patch(); })),
-      field('Taille des icônes', range(LIMITS.icon, 2, card.iconSize, (v) => { card.iconSize = v; patch(); })),
+      events ? null : field('Affichage', segmented([['list', 'Liste'], ['grid', 'Grille']], card.view, (v) => { card.view = v; patch(); })),
+      events ? null : field('Taille des icônes', range(LIMITS.icon, 2, card.iconSize, (v) => { card.iconSize = v; patch(); })),
       field('Taille du texte', range(LIMITS.text, 1, card.textSize, (v) => { card.textSize = v; patch(); })),
-      applyBtn,
-      archiveField,
+      events ? null : applyBtn,
+      events
+        ? field('Rappels', h('button', { type: 'button', class: 'btn', onclick: () => remindersDialog() }, 'Notifications…'),
+          'La veille et le jour même de chaque événement. Le lendemain de son dernier jour, il passe dans « Événements passés » (bouton ⋯ de la carte).')
+        : archiveField,
     ],
     actions: [
       { label: 'Supprimer la carte…', kind: 'danger', fn: () => confirmDeleteCard(card) },
@@ -1141,7 +1190,11 @@ function confirmDeleteCard(card) {
   if (!f) return false;
   const n = card.links.length;
   const archived = card.archived?.length ?? 0;
-  const content = n || archived
+  const coming = card.events?.filter((e) => !e.archivedAt).length ?? 0;
+  const past = (card.events?.length ?? 0) - coming;
+  const content = card.kind === 'events'
+    ? (coming || past ? `Elle contient ${plural(coming, 'événement')} à venir${past ? `, plus ${past} passé${past > 1 ? 's' : ''}` : ''}.` : 'Elle est vide.')
+    : n || archived
     ? `Elle contient ${plural(n, 'lien')}${archived ? `, plus ${archived} lien${archived > 1 ? 's' : ''} archivé${archived > 1 ? 's' : ''}` : ''}.`
     : 'Elle est vide.';
   return confirmDelete({
@@ -1222,10 +1275,11 @@ board.addEventListener('click', (e) => {
   if (!card) return;
   if (t.closest('.chev')) { toggleCollapse(card); return; }
   if (t.closest('.card-edit')) { toggleCardEdit(card); return; }
-  if (t.closest('.card-add')) { linkDialog({ cardId: card.id }); return; }
+  if (t.closest('.card-add')) { addToCard(card); return; }
   if (t.closest('.card-menu')) { openCardMenu(t.closest('.card-menu'), card); return; }
   if (t.closest('.more-links')) { toggleMore(card); return; }
-  if (t.closest('.add-link')) { linkDialog({ cardId: card.id }); return; }
+  if (t.closest('.add-link')) { addToCard(card); return; }
+  if (t.closest('.event')) { eventDialog({ eventId: t.closest('.event').dataset.id }); return; }
   if (t.closest('.link-edit')) { e.preventDefault(); startRename(t.closest('.link').dataset.id); return; }
   const linkEl = t.closest('.link');
   if (linkEl) {
@@ -1451,6 +1505,7 @@ function updateTarget() {
   if (drag.kind === 'link') {
     const cardEl = under.closest('#board .card');
     if (!cardEl) return;
+    if (cardEl.dataset.kind === 'events') { drag.ph.remove(); setDropInto(null); return; } // pas de lien parmi les événements
     const list = cardEl.querySelector('.links');
     if (!list) { // carte repliée : on ajoute à la fin
       drag.ph.remove();
@@ -1542,7 +1597,7 @@ function drop() {
     // Lâché sur un onglet : à la fin de la page visée.
     const page = findPage(d.overTab);
     if (d.kind === 'link') {
-      const target = page.columns.flat()[0];
+      const target = page.columns.flat().find(isLinkCard);
       if (target && moveLink(d.id, target.id, 0)) toast_ = `Lien déplacé dans « ${target.title} » (page ${page.name})`;
       else if (!target) toast_ = `La page ${page.name} n’a pas encore de carte`;
     } else if (moveCard(d.id, page, page.columns.indexOf(lightestColumn(page)), Infinity)) {
@@ -1615,7 +1670,7 @@ document.addEventListener('dragover', (e) => {
   if (selfDrag) return; // texte sélectionné dans la page : on peut le glisser vers une autre appli, pas sur une carte
   const types = [...(e.dataTransfer?.types ?? [])];
   if (types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; return; }
-  const cardEl = e.target.closest?.('#board .card') ?? null;
+  const cardEl = e.target.closest?.('#board .card:not([data-kind="events"])') ?? null;
   setExternalTarget(cardEl);
   if (cardEl && types.some((t) => t === 'text/uri-list' || t === 'text/x-moz-url' || t === 'text/plain')) {
     e.preventDefault();
@@ -1791,10 +1846,7 @@ function localOnlyPages() {
 
 /** Empreinte des pages locales (plier une carte ne compte pas comme un changement). */
 function pagesSig(pages) {
-  const text = JSON.stringify(pages.map((p) => ({ ...p, sync: undefined, columns: p.columns.map((col) => col.map((c) => ({ ...c, collapsed: undefined }))) })));
-  let x = 0x811c9dc5; // FNV-1a, 32 bits
-  for (let i = 0; i < text.length; i++) x = Math.imul(x ^ text.charCodeAt(i), 0x01000193) >>> 0;
-  return `${text.length}-${x.toString(36)}`;
+  return hashText(JSON.stringify(pages.map((p) => ({ ...p, sync: undefined, columns: p.columns.map((col) => col.map((c) => ({ ...c, collapsed: undefined }))) }))));
 }
 
 function backupDone() {
@@ -1803,7 +1855,7 @@ function backupDone() {
 }
 
 function backupCheck() {
-  if (dlg.open || drag) return;
+  if (dlg.open || drag || (!$('#toast').hidden && $('#toast').dataset.kind)) return; // un autre message attend une réponse
   const pages = localOnlyPages();
   if (!pages.length) return;
   const b = readJson(BACKUP_KEY, {});
@@ -1838,7 +1890,7 @@ function exportHtml() {
   ];
   for (const page of state.pages) {
     lines.push(`  <DT><H3>${esc(page.name)}</H3>`, '  <DL><p>');
-    for (const card of page.columns.flat()) {
+    for (const card of page.columns.flat().filter(isLinkCard)) {
       lines.push(`    <DT><H3>${esc(card.title)}</H3>`, '    <DL><p>');
       for (const link of card.links) {
         const added = link.addedAt ? ` ADD_DATE="${Math.floor(link.addedAt / 1000)}"` : '';
@@ -1882,7 +1934,7 @@ function freshIds(page) {
   delete page.sync;
   for (const card of page.columns.flat()) {
     card.id = uid();
-    for (const link of [...card.links, ...(card.archived ?? [])]) link.id = uid();
+    for (const item of [...card.links, ...(card.archived ?? []), ...(card.events ?? [])]) item.id = uid();
   }
   return page;
 }
@@ -2549,12 +2601,13 @@ function applyMerged(merged) {
   }
   for (const next of queue) result.push({ ...structuredClone(next), sync: true });
   // Une page locale ne doit pas réutiliser l'identifiant d'une carte ou d'un lien synchronisé.
-  const syncedIds = new Set(merged.pages.flatMap((p) => p.columns.flat().flatMap((c) => [c.id, ...[...c.links, ...(c.archived ?? [])].map((l) => l.id)])));
+  const items = (c) => [...c.links, ...(c.archived ?? []), ...(c.events ?? [])];
+  const syncedIds = new Set(merged.pages.flatMap((p) => p.columns.flat().flatMap((c) => [c.id, ...items(c).map((l) => l.id)])));
   for (const p of result) {
     if (p.sync) continue;
     for (const c of p.columns.flat()) {
       if (syncedIds.has(c.id)) c.id = uid();
-      for (const l of [...c.links, ...(c.archived ?? [])]) if (syncedIds.has(l.id)) l.id = uid();
+      for (const l of items(c)) if (syncedIds.has(l.id)) l.id = uid();
     }
   }
   applyingRemote = true;
@@ -2651,7 +2704,10 @@ async function syncNow({ localOnly = false, manual = false } = {}) {
   }
   if (userBusy()) { scheduleSync(4000, localOnly); return; }
   syncBusy = runSync(localOnly)
-    .then((ran) => setSyncState(ran ? { lastAt: Date.now(), error: '', offline: false } : { error: '', offline: false }))
+    .then(async (ran) => {
+      setSyncState(ran ? { lastAt: Date.now(), error: '', offline: false } : { error: '', offline: false });
+      await updatePush().catch((err) => console.warn('Favoris : rappels non mis à jour', err));
+    })
     .catch((err) => {
       const message = err instanceof WrongKeyError ? 'mot de passe de synchro incorrect : reconnecte cet appareil' : err.message;
       const repeated = syncMeta?.error === message; // déjà signalé : on ne le redit que sur demande
@@ -2688,6 +2744,7 @@ async function startSync() {
   }
   renderTabs();
   startSyncLoop();
+  await refreshPushSubscription().catch((err) => console.warn('Favoris : abonnement aux rappels', err));
   syncNow();
 }
 
@@ -3060,6 +3117,12 @@ async function versionDialog(version, isCurrent) {
     if (!file) throw new Error('fichier absent de cette version');
     if (file.envelope?.kdf?.salt !== syncMeta.kdf.salt) throw new Error('elle a été chiffrée avec un autre mot de passe de synchro');
     const pages = (await unseal(syncSecrets.key, file.envelope)).pages ?? [];
+    // Version écrite par une appli qui ne connaissait pas les événements : ses cartes d'événements
+    // n'ont pas de liste, ce qui veut dire « pas d'information » : on garde celle d'aujourd'hui.
+    const known = new Map(state.pages.flatMap((p) => p.columns.flat()).filter(isEventsCard).map((c) => [c.id, c]));
+    for (const c of pages.flatMap((p) => (p.columns ?? []).flat())) {
+      if (c && !Array.isArray(c.events) && known.has(c.id)) Object.assign(c, { kind: 'events', events: structuredClone(known.get(c.id).events) });
+    }
     doc = pages.length ? normalize({ pages }) : { pages: [] };
   } catch (err) {
     if (dlg.querySelector('form') === shown) status.textContent = `Cette version ne peut pas être lue : ${err instanceof WrongKeyError ? 'mot de passe de synchro différent' : err.message}.`;
@@ -3118,10 +3181,14 @@ const addedLabel = (link) => (link.addedAt ? `Ajouté le ${shortDate(link.addedA
 function autoArchive() {
   if (userBusy()) { setTimeout(autoArchive, 5000); return; } // une modification est en cours : plus tard
   const now = Date.now();
+  const today = dayOf();
   const moved = [];
   let stamped = false;
+  let pastEvents = false;
   for (const page of state.pages) {
     for (const card of page.columns.flat()) {
+      // Événements : rangés dans « Événements passés » le lendemain de leur dernier jour.
+      for (const ev of card.events ?? []) if (!ev.archivedAt && lastDay(ev) < today) { ev.archivedAt = now; pastEvents = true; }
       if (!card.archiveAfter) continue;
       const limit = now - card.archiveAfter * DAY_MS;
       const keep = [];
@@ -3136,9 +3203,9 @@ function autoArchive() {
       }
     }
   }
-  if (!moved.length && !stamped) return;
+  if (!moved.length && !stamped && !pastEvents) return;
   save();
-  if (!moved.length) return;
+  if (!moved.length) { if (pastEvents) render(); return; }
   render();
   const total = moved.reduce((n, m) => n + m.count, 0);
   const where = moved.length === 1 ? ` dans « ${moved[0].card.title} »` : '';
@@ -3380,6 +3447,634 @@ function duplicatesDialog() {
   });
 }
 
+/* ---------- Événements ----------
+ * Une carte d'événements (`kind: 'events'`) liste des dates à ne pas oublier (astreinte, mise en
+ * production…) : une date, une date de fin facultative, une description. Elle les montre par date,
+ * avec « Demain », « Aujourd'hui » ou « En cours », prévient la veille et le jour même (voir Rappels),
+ * et range chaque événement dans « Événements passés » le lendemain de son dernier jour. */
+
+const isLinkCard = (c) => !!c && c.kind !== 'events';
+const isEventsCard = (c) => c?.kind === 'events';
+const lastDay = (ev) => ev.end || ev.date;
+const byDate = (a, b) => a.date.localeCompare(b.date) || lastDay(a).localeCompare(lastDay(b)) || a.text.localeCompare(b.text);
+const upcomingEvents = (card) => (card.events ?? []).filter((e) => !e.archivedAt).sort(byDate);
+const addToCard = (card) => (card.kind === 'events' ? eventDialog({ cardId: card.id }) : linkDialog({ cardId: card.id }));
+
+function findEvent(id) {
+  for (const page of state.pages) {
+    for (const card of page.columns.flat()) {
+      const index = card.events?.findIndex((e) => e.id === id) ?? -1;
+      if (index >= 0) return { page, card, index, ev: card.events[index] };
+    }
+  }
+  return null;
+}
+
+/** « ven. 19 déc. », ou « 22 → 29 déc. » pour plusieurs jours (l'année si ce n'est pas celle-ci). */
+function eventDateLabel(ev) {
+  const year = new Date().getFullYear();
+  const opts = (x, more = {}) => ({ day: 'numeric', month: 'short', ...(x.getFullYear() !== year ? { year: 'numeric' } : {}), ...more });
+  const d = parseDay(ev.date);
+  if (!ev.end) return d.toLocaleDateString('fr-FR', opts(d, { weekday: 'short' }));
+  const e = parseDay(ev.end);
+  const sameMonth = d.getMonth() === e.getMonth() && d.getFullYear() === e.getFullYear();
+  return `${sameMonth ? d.getDate() : d.toLocaleDateString('fr-FR', opts(d))} → ${e.toLocaleDateString('fr-FR', opts(e))}`;
+}
+
+function eventStatus(ev, today = dayOf()) {
+  if (ev.date === today) return { label: 'Aujourd’hui', cls: 'today' };
+  if (ev.date < today && today <= lastDay(ev)) return { label: 'En cours', cls: 'today' };
+  const n = daysBetween(today, ev.date);
+  if (n === 1) return { label: 'Demain', cls: 'soon' };
+  if (n > 1 && n <= 7) return { label: `Dans ${n} j`, cls: 'later' };
+  return null;
+}
+
+function renderEvent(ev, today) {
+  const st = eventStatus(ev, today);
+  const text = ev.text || 'Sans description';
+  return h('button', { type: 'button', class: 'event' + (st ? ` ${st.cls}` : ''), 'data-id': ev.id, title: `${eventDateLabel(ev)} : ${text}\nModifier l’événement` },
+    h('span', { class: 'ev-date' }, eventDateLabel(ev)),
+    h('span', { class: 'ev-text' }, text),
+    st ? h('span', { class: 'ev-badge' }, st.label) : null);
+}
+
+function renderEventsCard(card) {
+  const today = dayOf();
+  const upcoming = upcomingEvents(card);
+  const first = upcoming[0] && eventStatus(upcoming[0], today);
+  return h('section', {
+    class: 'card card-events' + (card.collapsed ? ' collapsed' : ''),
+    'data-id': card.id,
+    'data-kind': 'events',
+    style: { '--icon': `${card.iconSize}px`, '--text-size': `${card.textSize}px` },
+  },
+    h('header', { class: 'card-head' },
+      h('button', { type: 'button', class: 'icon-btn chev', title: card.collapsed ? 'Déplier' : 'Replier', 'aria-expanded': String(!card.collapsed), html: I.chevron }),
+      h('h2', { class: 'card-title' }, card.title || 'Sans titre'),
+      card.collapsed ? h('span', { class: 'count' + (first ? ` ev-${first.cls}` : ''), title: first ? `${first.label} : ${upcoming[0].text}` : '' }, upcoming.length) : null,
+      h('span', { class: 'card-actions' },
+        h('button', { type: 'button', class: 'icon-btn card-add', title: 'Ajouter un événement', 'aria-label': 'Ajouter un événement', html: I.plus }),
+        h('button', { type: 'button', class: 'icon-btn card-menu', title: 'Options de la carte', 'aria-label': 'Options de la carte', html: I.dots }))),
+    card.collapsed ? null : h('div', { class: 'events' },
+      upcoming.length ? upcoming.map((ev) => renderEvent(ev, today)) : h('p', { class: 'events-empty' }, 'Aucun événement à venir.')),
+    // Des liens arrivés là par une ancienne version de l'appli : on les montre plutôt que les cacher.
+    card.collapsed || !card.links.length ? null : h('div', { class: 'links list' }, card.links.map(renderLink)),
+    card.collapsed ? null : h('button', { type: 'button', class: 'add-link' }, h('span', { class: 'i', html: I.plus }), 'Ajouter un événement'));
+}
+
+function openEventsCardMenu(anchor, card) {
+  const past = card.events.filter((e) => e.archivedAt).length;
+  openMenu(anchor, [
+    { label: 'Ajouter un événement', icon: I.plus, fn: () => eventDialog({ cardId: card.id }) },
+    { label: 'Paramètres…', icon: I.sliders, fn: () => cardSettings(card) },
+    { label: 'Rappels…', icon: I.bell, hint: remindersHint(), fn: remindersDialog },
+    { label: `Événements passés (${past})…`, icon: I.archive, fn: () => pastEventsDialog(card) },
+    '-',
+    { label: 'Supprimer la carte…', icon: I.trash, danger: true, fn: () => confirmDeleteCard(card) },
+  ]);
+}
+
+function eventDialog({ eventId, cardId } = {}) {
+  const found = eventId ? findEvent(eventId) : null;
+  const ev = found?.ev;
+  const cards = state.pages.flatMap((p) => p.columns.flat().filter(isEventsCard).map((c) => ({ page: p, card: c })));
+  if (!cards.length) return;
+  const defaultCard = found?.card.id ?? (isEventsCard(findCard(cardId)?.card) ? cardId : cards[0].card.id);
+  const textIn = h('input', { type: 'text', value: ev?.text ?? '', placeholder: 'Ex. : Astreinte, MEP v4.2, rendez-vous…', autofocus: !ev, maxlength: 300 });
+  const dateIn = h('input', { type: 'date', value: ev?.date ?? '' });
+  const endIn = h('input', { type: 'date', value: ev?.end ?? '', min: ev?.date ?? '' });
+  const err = h('p', { class: 'field-error', hidden: true });
+  dateIn.addEventListener('change', () => { endIn.min = dateIn.value; err.hidden = true; });
+  endIn.addEventListener('change', () => { err.hidden = true; });
+  const cardIn = cards.length > 1
+    ? h('select', null, cards.map(({ page, card }) => h('option', { value: card.id, selected: card.id === defaultCard }, `${card.title || 'Sans titre'} (page ${page.name})`)))
+    : null;
+  const say = (text, input) => { err.textContent = text; err.hidden = false; input.focus(); return false; };
+
+  openDialog({
+    title: ev ? 'Modifier l’événement' : 'Nouvel événement',
+    body: [
+      field('Description', textIn),
+      h('div', { class: 'row-2' }, field('Date', dateIn), field('Jusqu’au', endIn)),
+      h('p', { class: 'field-hint' }, '« Jusqu’au » est facultatif : le dernier jour d’une astreinte, de congés… Rappel la veille et le jour même.'),
+      err,
+      cardIn ? field('Carte', cardIn) : null,
+      ev?.archivedAt ? h('p', { class: 'dlg-note' }, 'Événement passé : avec une date à venir, il revient dans la carte.') : null,
+    ],
+    actions: [
+      ev && { label: 'Supprimer…', kind: 'danger', fn: () => confirmDeleteEvent(ev) },
+      { label: 'Annuler' },
+      {
+        label: ev ? 'Enregistrer' : 'Ajouter',
+        kind: 'primary',
+        submit: true,
+        fn: () => {
+          const date = dateIn.value;
+          let end = endIn.value;
+          if (!validDay(date)) return say('Indique la date.', dateIn);
+          if (end && !validDay(end)) return say('Date de fin invalide.', endIn);
+          if (end && end < date) return say('Le dernier jour doit venir après le premier.', endIn);
+          if (end === date) end = '';
+          const target = findCard(cardIn?.value ?? defaultCard)?.card;
+          if (!isEventsCard(target)) return false;
+          const text = textIn.value.trim().slice(0, 300);
+          let saved = ev;
+          if (ev) {
+            Object.assign(ev, { date, text });
+            if (end) ev.end = end; else delete ev.end;
+            if (found.card.id !== target.id) {
+              found.card.events.splice(found.index, 1);
+              target.events.push(ev);
+            }
+          } else {
+            saved = { id: uid(), date, text, ...(end ? { end } : {}) };
+            target.events.push(saved);
+          }
+          const past = lastDay(saved) < dayOf();
+          if (past) saved.archivedAt ??= Date.now();
+          else delete saved.archivedAt;
+          target.collapsed = false;
+          remindersSeen(saved); // un rappel déjà dû : on vient justement de le saisir
+          save();
+          render();
+          if (past) toast(`Date passée : rangé dans les événements passés de « ${target.title || 'Sans titre'} »`);
+          else flash(saved.id);
+          return true;
+        },
+      },
+    ].filter(Boolean),
+  });
+}
+
+function confirmDeleteEvent(ev) {
+  const f = findEvent(ev.id);
+  if (!f) return false;
+  const name = ev.text || eventDateLabel(ev);
+  return confirmDelete({
+    title: `Supprimer l’événement « ${name} » ?`,
+    lines: [`${eventDateLabel(ev)}, carte « ${f.card.title || 'Sans titre'} ».`, syncedNote(f.page, 'Il est')],
+    label: 'Supprimer l’événement',
+    onConfirm: () => withUndo(`Événement « ${name} » supprimé`, () => {
+      const g = findEvent(ev.id);
+      if (g) g.card.events.splice(g.index, 1);
+    }),
+  });
+}
+
+/** Corbeille en deux temps : le premier clic la change en « Confirmer », le second appelle `onConfirm`. */
+function twoStepTrash(label, onConfirm) {
+  const btn = h('button', { type: 'button', class: 'icon-btn', title: label, 'aria-label': label, html: I.trash });
+  btn.addEventListener('click', () => {
+    if (btn.dataset.confirm === '1') { onConfirm(); return; }
+    btn.dataset.confirm = '1';
+    btn.className = 'btn small danger';
+    btn.textContent = 'Confirmer';
+    btn.focus();
+  });
+  return btn;
+}
+
+function pastEventsDialog(card) {
+  const list = h('div', { class: 'archive-list' });
+  const undoRow = h('p', { class: 'archive-undo', hidden: true });
+  const clear = h('div');
+  let removed = null; // dernière suppression, pour « Annuler »
+  const current = () => findCard(card.id)?.card ?? card;
+  const pastOf = (c) => c.events.filter((e) => e.archivedAt).sort((a, b) => -byDate(a, b));
+
+  const remove = (evs) => {
+    const c = current();
+    removed = { card: c, items: evs.map((ev) => ({ ev, at: c.events.indexOf(ev) })) };
+    c.events = c.events.filter((e) => !evs.includes(e));
+    save();
+    render();
+    const what = evs.length === 1 ? `« ${evs[0].text || eventDateLabel(evs[0])} » supprimé` : `${plural(evs.length, 'événement')} supprimés`;
+    undoRow.replaceChildren(`${what}. `, h('button', { type: 'button', class: 'linkish', onclick: undo }, 'Annuler'));
+    undoRow.hidden = false;
+    paint();
+  };
+  const undo = () => {
+    if (!removed) return;
+    const c = findCard(removed.card.id)?.card;
+    if (c) for (const { ev, at } of removed.items) c.events.splice(Math.min(at, c.events.length), 0, ev);
+    removed = null;
+    undoRow.hidden = true;
+    save();
+    render();
+    paint();
+  };
+  const paint = () => {
+    const items = pastOf(current());
+    list.replaceChildren(...(items.length ? items.map((ev) => h('div', { class: 'archive-item' },
+      h('span', { class: 'ev-past' }, h('span', { class: 'ev-date' }, eventDateLabel(ev)), h('span', { class: 'ev-text' }, ev.text || 'Sans description')),
+      h('button', { type: 'button', class: 'btn small', onclick: () => eventDialog({ eventId: ev.id }) }, 'Modifier'),
+      twoStepTrash(`Supprimer « ${ev.text || eventDateLabel(ev)} »`, () => remove([ev]))))
+      : [h('p', { class: 'field-hint' }, 'Aucun événement passé pour l’instant.')]));
+    const all = twoStepTrash('Supprimer tous les événements passés', () => remove(pastOf(current())));
+    all.className = 'btn danger';
+    all.textContent = 'Tout supprimer';
+    clear.replaceChildren(...(items.length ? [all] : []));
+  };
+  paint();
+
+  openDialog({
+    title: `Événements passés de « ${card.title || 'Sans titre'} »`,
+    sheet: true,
+    body: [
+      h('p', { class: 'field-hint' }, 'Un événement arrive ici le lendemain de son dernier jour. « Modifier » permet de lui donner une nouvelle date.'),
+      undoRow,
+      list,
+      clear,
+    ],
+    actions: [{ label: 'Fermer', kind: 'primary', submit: true }],
+  });
+}
+
+/* ---------- Rappels des événements ----------
+ * La veille et le jour même d'un événement, une notification (« Demain : … », « Aujourd'hui : … »).
+ * - Favoris ouvert ou rouvert : l'appli demande au service worker de montrer les rappels dus, une
+ *   fois chacun ; sans notifications autorisées, un message dans l'appli.
+ * - Favoris fermé : une tâche planifiée GitHub Actions du dépôt de synchro envoie chaque matin une
+ *   notification vide (« push ») aux appareils qui ont un rappel ce jour-là. Le service worker se
+ *   réveille, relit les événements (sa copie locale, et le fichier synchronisé) et montre les
+ *   rappels. Le dépôt ne reçoit que les jours concernés (favoris-push.json, en clair), jamais les
+ *   descriptions ; la clé privée qui signe ces envois y est aussi, elle ne permet que d'envoyer ces
+ *   notifications vides. */
+
+const REMINDED_KEY = 'favoris:reminded'; // rappels déjà montrés dans l'appli, faute de notifications
+const DEVICE_KEY = 'favoris:device';
+const WORKFLOW_PATH = '.github/workflows/favoris-rappels.yml';
+const SCRIPT_PATH = 'favoris-rappels.mjs';
+const PUSH_SUBJECT = location.protocol === 'https:' ? new URL('./', location.href).href : 'mailto:favoris@example.invalid';
+
+const notificationsOn = () => 'Notification' in window && Notification.permission === 'granted';
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window;
+const allUpcomingEvents = () => state.pages.flatMap((p) => p.columns.flat().filter(isEventsCard).flatMap(upcomingEvents));
+const recent = (map) => Object.fromEntries(Object.entries(map).filter(([, t]) => Date.now() - t < 30 * DAY_MS));
+
+function deviceId() {
+  let id = localStorage.getItem(DEVICE_KEY);
+  if (!id) { id = uid(); localStorage.setItem(DEVICE_KEY, id); }
+  return id;
+}
+
+/** Les rappels dus aujourd'hui : la veille et le jour même du premier jour de chaque événement. */
+function dueReminders(events, today = dayOf()) {
+  const tomorrow = addDays(today, 1);
+  const out = [];
+  for (const ev of events) {
+    const what = ev.text || 'événement';
+    if (ev.date === tomorrow) out.push({ key: `${ev.id}:veille:${ev.date}`, title: `Demain : ${what}` });
+    else if (ev.date === today) out.push({ key: `${ev.id}:jour:${ev.date}`, title: `Aujourd’hui : ${what}` });
+  }
+  return out;
+}
+
+/** Les jours où cet appareil a un rappel (`days`), dont ceux des pages synchronisées (`shared`). */
+function reminderDays() {
+  const days = new Set();
+  const shared = new Set();
+  for (const page of state.pages) {
+    for (const ev of page.columns.flat().filter(isEventsCard).flatMap(upcomingEvents)) {
+      for (const d of [addDays(ev.date, -1), ev.date]) {
+        days.add(d);
+        if (page.sync) shared.add(d);
+      }
+    }
+  }
+  const list = (set) => [...set].sort().slice(0, 60);
+  return { days: list(days), shared: list(shared) };
+}
+
+/* Copie des événements à venir pour le service worker (qui n'a pas accès au localStorage), avec de
+ * quoi relire le fichier synchronisé s'il est réveillé appli fermée. */
+let mirrored = '';
+async function mirrorReminders() {
+  const events = allUpcomingEvents().map(({ id, date, end, text }) => ({ id, date, end: end ?? '', text }));
+  const data = { events, repo: syncMeta?.repo ?? '', api: GITHUB_API };
+  const json = JSON.stringify(data);
+  if (json === mirrored) return;
+  await idb('readwrite', (store) => store.put(data, 'reminders'));
+  mirrored = json;
+}
+
+/** Ce qui est déjà dû pour cet événement ne sera pas rappelé : on vient de le saisir. */
+function remindersSeen(ev) {
+  const keys = dueReminders([ev]).map((r) => r.key);
+  if (!keys.length) return;
+  const done = readJson(REMINDED_KEY, {});
+  for (const k of keys) done[k] = Date.now();
+  localStorage.setItem(REMINDED_KEY, JSON.stringify(recent(done)));
+  idb('readwrite', (store) => {
+    const req = store.get('notified');
+    req.onsuccess = () => {
+      const seen = req.result ?? {};
+      for (const k of keys) seen[k] = Date.now();
+      store.put(recent(seen), 'notified');
+    };
+    return req;
+  }).catch(() => {});
+}
+
+let reminderDay = dayOf();
+async function checkReminders() {
+  if (dayOf() !== reminderDay) { reminderDay = dayOf(); if (!userBusy()) render(); } // minuit passé : « Demain » devient « Aujourd'hui »
+  await mirrorReminders().catch(() => {});
+  const due = dueReminders(allUpcomingEvents());
+  if (!due.length) return;
+  if (notificationsOn()) {
+    const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
+    if (reg?.active) { reg.active.postMessage({ type: 'remind' }); return; }
+  }
+  // Sans notifications : un message dans l'appli, une fois par rappel.
+  const done = readJson(REMINDED_KEY, {});
+  const fresh = due.filter((r) => !done[r.key]);
+  if (!fresh.length) return;
+  for (const r of fresh) done[r.key] = Date.now();
+  localStorage.setItem(REMINDED_KEY, JSON.stringify(recent(done)));
+  toast(fresh.map((r) => r.title).join(' · '), { label: 'OK', fn: () => {} }, { sticky: true });
+  $('#toast').dataset.kind = 'reminder';
+}
+
+function remindersHint() {
+  if (syncMeta?.push?.endpoint) return 'appli fermée';
+  return notificationsOn() ? 'appli ouverte' : 'désactivés';
+}
+
+/* La tâche planifiée du dépôt de synchro, à ajouter une fois (la clé d'accès de l'appli n'a pas le
+ * droit d'écrire les fichiers de .github/workflows), et le script qu'elle lance, que l'appli écrit et
+ * met à jour elle-même. Deux horaires, une heure d'écart : un seul tombe à 7 h 45 heure locale,
+ * en hiver comme en été. */
+const WORKFLOW_YAML = `# Rappels des événements de Favoris : chaque matin vers 7 h 45 (heure de tes appareils), une
+# notification aux appareils qui ont un événement le lendemain ou le jour même.
+# Le script favoris-rappels.mjs est écrit et tenu à jour par l'appli Favoris.
+name: Rappels Favoris
+on:
+  schedule:
+    - cron: '45 5 * * *'
+    - cron: '45 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rappels:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: node favoris-rappels.mjs
+        env:
+          SCHEDULE: \${{ github.event.schedule }}
+`;
+
+const REMINDER_SCRIPT = String.raw`// Favoris : rappels des événements, lancé par la tâche planifiée « Rappels Favoris » de ce dépôt
+// (.github/workflows/favoris-rappels.yml). Écrit et tenu à jour par l'appli Favoris : ne pas le
+// modifier ici. Il envoie une notification vide aux appareils qui ont un rappel aujourd'hui ; chaque
+// appareil montre lui-même ses rappels, d'après ses événements (jamais envoyés ici en clair).
+import { readFileSync } from 'node:fs';
+import { createPrivateKey, sign } from 'node:crypto';
+
+const HOUR = 7; // heure locale de l'envoi prévu (7 h 45 : voir les horaires de la tâche)
+const push = JSON.parse(readFileSync(new URL('./favoris-push.json', import.meta.url), 'utf8'));
+const key = createPrivateKey({ key: push.vapid.privateKey, format: 'jwk' });
+const b64url = (data) => Buffer.from(data).toString('base64url');
+
+/** En-tête VAPID (RFC 8292) : un jeton signé avec la clé privée des rappels. */
+function vapid(endpoint) {
+  const head = b64url(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
+  const body = b64url(JSON.stringify({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub: push.vapid.subject }));
+  const sig = sign('sha256', Buffer.from(head + '.' + body), { key, dsaEncoding: 'ieee-p1363' });
+  return 'vapid t=' + head + '.' + body + '.' + b64url(sig) + ', k=' + push.vapid.publicKey;
+}
+
+/** Jour (AAAA-MM-JJ) et heure locaux d'un instant, dans un fuseau horaire. */
+function local(date, tz) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' }).formatToParts(date);
+  const p = Object.fromEntries(parts.map((x) => [x.type, x.value]));
+  return { day: p.year + '-' + p.month + '-' + p.day, hour: Number(p.hour) };
+}
+
+// Heure prévue de cette exécution (GitHub en retarde parfois le départ) ; aucune : lancement à la main.
+const m = (process.env.SCHEDULE || '').match(/^(\d+) (\d+) /);
+const now = new Date();
+const planned = m ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), Number(m[2]), Number(m[1]))) : null;
+const devices = Object.entries(push.devices || {});
+const shared = new Set(devices.flatMap(([, d]) => d.shared || []));
+
+let sent = 0;
+for (const [id, device] of devices) {
+  if (planned) {
+    const t = local(planned, device.tz || 'Europe/Paris');
+    if (t.hour !== HOUR || !((device.days || []).includes(t.day) || shared.has(t.day))) continue;
+  }
+  try {
+    const res = await fetch(device.endpoint, { method: 'POST', headers: { Authorization: vapid(device.endpoint), TTL: '43200', Urgency: 'high' } });
+    console.log((device.name || id) + ' : ' + res.status + (res.ok ? '' : ' ' + (await res.text()).slice(0, 200)));
+    if (res.ok) sent += 1;
+  } catch (err) {
+    console.log((device.name || id) + ' : ' + err.message);
+  }
+}
+console.log(planned ? sent + ' rappel(s) envoyé(s).' : sent + ' notification(s) d’essai envoyée(s).');
+`;
+const SCRIPT_SIG = hashText(REMINDER_SCRIPT);
+
+async function ensureReminderScript(client) {
+  const file = await client.readText(SCRIPT_PATH);
+  if (file?.text !== REMINDER_SCRIPT) await client.writeText(SCRIPT_PATH, REMINDER_SCRIPT, file?.sha, 'Favoris : script des rappels');
+}
+
+async function newVapidKeys() {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+  const { kty, crv, x, y, d } = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  return { publicKey: b64url(raw), privateKey: { kty, crv, x, y, d }, subject: PUSH_SUBJECT };
+}
+
+/** Active les rappels appli fermée sur cet appareil : clés communes, abonnement, script, entrée. */
+async function enablePush() {
+  if (!notificationsOn() && (await Notification.requestPermission()) !== 'granted') throw new Error('les notifications sont refusées sur cet appareil');
+  const reg = await navigator.serviceWorker.ready;
+  const client = syncClient();
+  let file = await client.readPush();
+  let data = file?.data ?? { app: 'favoris-push', v: 1, devices: {} };
+  if (!data.vapid) {
+    data = { ...data, vapid: await newVapidKeys() };
+    try {
+      await client.writePush(data, file?.sha);
+    } catch (err) {
+      if (err.status !== 409) throw err;
+      data = (await client.readPush()).data; // un autre appareil vient de les créer : on prend les siennes
+    }
+  }
+  let sub = await reg.pushManager.getSubscription();
+  const subKey = sub?.options?.applicationServerKey;
+  if (sub && (!subKey || b64url(new Uint8Array(subKey)) !== data.vapid.publicKey)) { await sub.unsubscribe(); sub = null; }
+  sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64url(data.vapid.publicKey) });
+  syncMeta.push = { endpoint: sub.endpoint };
+  saveSyncMeta();
+  await mirrorReminders();
+  await updatePush(true);
+}
+
+async function disablePush() {
+  const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
+  await (await reg?.pushManager?.getSubscription().catch(() => null))?.unsubscribe().catch(() => {});
+  if (syncReady()) {
+    const client = syncClient();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const file = await client.readPush();
+      if (!file?.data?.devices?.[deviceId()]) break;
+      const devices = { ...file.data.devices };
+      delete devices[deviceId()];
+      try { await client.writePush({ ...file.data, devices }, file.sha); break; } catch (err) { if (err.status !== 409) throw err; }
+    }
+  }
+  delete syncMeta.push;
+  saveSyncMeta();
+}
+
+/** Après chaque synchro : tient à jour l'entrée de cet appareil (jours de rappel) et le script. */
+async function updatePush(force = false) {
+  const p = syncMeta?.push;
+  if (!p?.endpoint || !syncReady()) return;
+  const entry = { name: deviceName(), endpoint: p.endpoint, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Paris', ...reminderDays() };
+  const sig = JSON.stringify(entry);
+  if (!force && sig === p.sent && p.script === SCRIPT_SIG) return;
+  const client = syncClient();
+  if (force || p.script !== SCRIPT_SIG) {
+    await ensureReminderScript(client);
+    p.script = SCRIPT_SIG;
+    saveSyncMeta();
+  }
+  if (!force && sig === p.sent) return;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const file = await client.readPush();
+    if (!file?.data?.vapid) { delete syncMeta.push; saveSyncMeta(); return; } // fichier effacé : à réactiver
+    const data = { ...file.data, devices: { ...file.data.devices, [deviceId()]: { ...entry, updatedAt: Date.now() } } };
+    try {
+      await client.writePush(data, file.sha);
+      p.sent = sig;
+      saveSyncMeta();
+      return;
+    } catch (err) {
+      if (err.status !== 409) throw err;
+    }
+  }
+}
+
+/** Au démarrage : l'abonnement de cet appareil existe-t-il toujours (le navigateur peut le changer) ? */
+async function refreshPushSubscription() {
+  const p = syncMeta?.push;
+  if (!p?.endpoint || !syncReady() || !pushSupported()) return;
+  const reg = await navigator.serviceWorker.getRegistration();
+  if (!reg) return;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub && notificationsOn()) {
+    const key = (await syncClient().readPush())?.data?.vapid?.publicKey;
+    if (key) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64url(key) });
+  }
+  if (!sub) { delete syncMeta.push; saveSyncMeta(); return; } // notifications retirées : à réactiver
+  if (sub.endpoint !== p.endpoint) { p.endpoint = sub.endpoint; saveSyncMeta(); scheduleSync(1000); }
+}
+
+function remindersDialog() {
+  const here = h('div', { class: 'dlg-part' });
+  const away = h('div', { class: 'dlg-part' });
+  let busy = false;
+  let workflow = null; // null : pas encore vérifié ; true / false
+  let devices = null;
+  let branch = 'main';
+
+  const button = (label, fn, kind = '') => h('button', { type: 'button', class: `btn ${kind}`, disabled: busy, onclick: fn }, label);
+  const act = async (fn) => {
+    busy = true;
+    paint();
+    try { await fn(); } catch (err) { toast(`Rappels : ${err.message}`); }
+    busy = false;
+    paint();
+  };
+  const check = async () => {
+    try {
+      const client = syncClient();
+      const [wf, push, info] = await Promise.all([client.readText(WORKFLOW_PATH), client.readPush(), client.checkRepo()]);
+      workflow = !!wf;
+      branch = info.defaultBranch;
+      devices = Object.values(push?.data?.devices ?? {}).map((d) => d.name || 'appareil');
+    } catch (err) {
+      workflow = null;
+      devices = null;
+      toast(`Rappels : ${err.message}`);
+    }
+    paint();
+  };
+
+  const paint = () => {
+    // Sur cet appareil, appli ouverte.
+    const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+    here.replaceChildren(
+      h('h4', { class: 'dlg-sub' }, 'Favoris ouvert'),
+      perm === 'unsupported' ? h('p', { class: 'field-hint' }, 'Ce navigateur n’affiche pas de notifications : les rappels apparaissent dans Favoris, à l’ouverture.')
+      : perm === 'granted' ? h('div', { class: 'row' },
+          h('p', { class: 'ok-line' }, '✓ Notifications autorisées sur cet appareil.'),
+          button('Essayer', async () => {
+            const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
+            if (reg?.active) reg.active.postMessage({ type: 'test-notification' });
+            else new Notification('Favoris', { body: 'Les notifications s’affichent bien sur cet appareil.' });
+          }))
+      : perm === 'denied' ? h('p', { class: 'field-error' }, 'Notifications refusées pour ce site. Pour les autoriser : l’icône à gauche de l’adresse → Notifications (PC), ou Paramètres du site dans Chrome (Android).')
+      : h('div', { class: 'dlg-part' },
+          h('p', { class: 'field-hint' }, 'Sans notifications, les rappels s’affichent en bas de l’écran quand tu ouvres Favoris.'),
+          button('Autoriser les notifications', () => act(() => Notification.requestPermission()), 'primary')));
+
+    // Appli fermée : la tâche planifiée du dépôt de synchro.
+    const parts = [h('h4', { class: 'dlg-sub' }, 'Même quand Favoris est fermé')];
+    if (!pushSupported()) parts.push(h('p', { class: 'field-hint' }, 'Ce navigateur ne le permet pas.'));
+    else if (!syncReady()) {
+      parts.push(h('p', { class: 'field-hint' }, 'Il faut d’abord activer la synchronisation (menu ⋮ → Synchronisation…) : c’est ton dépôt GitHub de synchro qui envoie les rappels.'));
+    } else {
+      const on = !!syncMeta.push?.endpoint;
+      parts.push(on
+        ? h('div', { class: 'row' }, h('p', { class: 'ok-line' }, '✓ Activé sur cet appareil.'),
+            button('Désactiver ici', () => act(async () => { await disablePush(); await check(); })))
+        : h('div', { class: 'dlg-part' },
+            h('p', { class: 'field-hint' }, 'Chaque matin vers 7 h 45, ton dépôt de synchro prévient les appareils activés qui ont un rappel ce jour-là. GitHub ne voit que ces jours, jamais les descriptions.'),
+            button('Activer sur cet appareil', () => act(async () => { await enablePush(); await check(); toast('Rappels activés sur cet appareil'); }), 'primary')));
+      if (devices?.length) parts.push(h('p', { class: 'field-hint' }, `Appareils activés : ${devices.join(', ')}.`));
+      if (workflow === null) parts.push(h('p', { class: 'field-hint' }, 'Vérification de la tâche de rappel dans ton dépôt…'));
+      else if (workflow) {
+        parts.push(h('p', { class: 'ok-line' }, '✓ Tâche de rappel installée dans ton dépôt.'),
+          h('p', { class: 'field-hint' }, 'Pour essayer : sur GitHub, dans ton dépôt de synchro, onglet Actions → Rappels Favoris → Run workflow. Chaque appareil activé reçoit une notification (« rien de prévu » s’il n’a pas de rappel aujourd’hui).'));
+      } else {
+        const url = `https://github.com/${syncMeta.repo}/new/${encodeURIComponent(branch)}?filename=${encodeURIComponent(WORKFLOW_PATH)}&value=${encodeURIComponent(WORKFLOW_YAML)}`;
+        parts.push(
+          h('p', null, h('strong', null, 'Une seule fois : '), `ajoute la tâche de rappel dans ton dépôt ${syncMeta.repo} (fichier ${WORKFLOW_PATH}).`),
+          h('div', { class: 'row' },
+            h('a', { class: 'btn primary', href: url, target: '_blank', rel: 'noopener noreferrer' }, 'Ouvrir GitHub avec le fichier prêt'),
+            button('Copier le contenu', () => navigator.clipboard.writeText(WORKFLOW_YAML).then(() => toast('Contenu copié'), () => toast('Copie impossible'))),
+            button('Vérifier', () => act(check))),
+          h('p', { class: 'field-hint' }, 'Sur la page GitHub : bouton « Commit changes… ». Ou à la main : Add file → Create new file, ce nom de fichier, puis colle le contenu.'));
+      }
+    }
+    away.replaceChildren(...parts);
+  };
+
+  openDialog({
+    title: 'Rappels des événements',
+    sheet: true,
+    syncSafe: true,
+    body: [
+      h('p', { class: 'field-hint' }, 'La veille et le jour même de chaque événement : « Demain : … », puis « Aujourd’hui : … ».'),
+      here,
+      away,
+    ],
+    actions: [{ label: 'Fermer', kind: 'primary', submit: true }],
+  });
+  paint();
+  if (syncReady() && pushSupported()) check();
+}
+
 /* ---------- Démarrage ---------- */
 
 window.addEventListener('storage', (e) => {
@@ -3488,5 +4183,7 @@ handleShare();
 startSync();
 autoArchive();
 setTimeout(backupCheck, 4000);
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { autoArchive(); setTimeout(backupCheck, 1500); } });
+checkReminders();
+setInterval(() => { if (!document.hidden) checkReminders(); }, 10 * 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { autoArchive(); checkReminders(); setTimeout(backupCheck, 1500); } });
 setInterval(() => { if (!document.hidden) autoArchive(); }, 60 * 60 * 1000);

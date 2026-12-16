@@ -517,3 +517,17 @@ details > summary { cursor: pointer; color: var(--muted); font-size: 13px; margi
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+/* ---------- Doublons ---------- */
+
+.dup-note { font-size: 12px; color: #b26a00; }
+:root[data-theme="dark"] .dup-note { color: #f0b45a; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .dup-note { color: #f0b45a; } }
+.dup-list { display: flex; flex-direction: column; gap: 12px; max-height: 55vh; overflow: auto; --icon: 18px; --text-size: 14px; }
+.dup-group { display: flex; flex-direction: column; gap: 2px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.dup-group:last-child { border-bottom: 0; padding-bottom: 0; }
+.dup-head { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 2px; }
+.dup-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; max-width: 55%; }
+.dup-url { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.dup-item { display: flex; align-items: center; gap: 8px; min-width: 0; padding-left: 26px; }
+.dup-where { flex: 1; min-width: 0; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

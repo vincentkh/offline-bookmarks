@@ -7,7 +7,7 @@ import {
   parseRepo, seal, sealBytes, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
-const APP_VERSION = '19'; // le même que VERSION dans sw.js (vérifié par npm test)
+const APP_VERSION = '20'; // le même que VERSION dans sw.js (vérifié par npm test)
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
@@ -40,6 +40,7 @@ const I = {
   external: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
   pencil: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19.5 8.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="M14.5 7.5l3 3"/></svg>',
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
+  copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
 };
 
 /* ---------- Outils ---------- */
@@ -701,6 +702,7 @@ function openMainMenu(anchor) {
     { label: `Thème ${THEME_LABEL[state.settings.theme]}`, icon: I.theme, hint: 'changer', fn: cycleTheme },
     { label: 'Fond d’écran…', icon: I.image, fn: wallpaperDialog },
     { label: 'Icônes manquantes…', icon: I.globe, hint: state.settings.iconService ? 'DuckDuckGo' : 'sites seuls', fn: iconServiceDialog },
+    { label: 'Doublons…', icon: I.copy, hint: duplicatesHint(), fn: duplicatesDialog },
     { label: 'Synchronisation…', icon: I.cloud, hint: syncHint(), fn: syncDialog },
     '-',
     { label: 'Exporter une sauvegarde', icon: I.download, hint: '.json', fn: exportJson },
@@ -876,13 +878,20 @@ function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved }
 
   const urlIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'exemple.fr ou https://…', value: link?.url ?? url, autofocus: !link && !url });
   const urlErr = h('span', { class: 'field-error', hidden: true }, 'Adresse invalide.');
+  const dupNote = h('span', { class: 'dup-note', hidden: true });
+  const checkDuplicate = () => {
+    const text = duplicateNote(linksWithUrl(normalizeUrl(urlIn.value), link?.id));
+    dupNote.textContent = text;
+    dupNote.hidden = !text;
+  };
   const titleIn = h('input', { type: 'text', placeholder: 'Facultatif : le nom du site par défaut', value: link?.title ?? title });
   const iconIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'https://…/logo.png', value: link?.icon ?? '' });
   const cardIn = cardSelect(defaultCard);
-  urlIn.addEventListener('input', () => { urlIn.classList.remove('invalid'); urlErr.hidden = true; });
+  urlIn.addEventListener('input', () => { urlIn.classList.remove('invalid'); urlErr.hidden = true; checkDuplicate(); });
 
   const urlField = field('Adresse', urlIn);
-  urlField.append(urlErr);
+  urlField.append(urlErr, dupNote);
+  checkDuplicate();
 
   openDialog({
     title: link ? 'Modifier le lien' : 'Ajouter un lien',
@@ -1632,6 +1641,19 @@ document.addEventListener('drop', (e) => {
   save();
   render();
   flash(link.id);
+  const note = duplicateNote(linksWithUrl(u, link.id));
+  if (note) {
+    toast(note, {
+      label: 'Annuler',
+      fn: () => {
+        const f = findLink(link.id);
+        if (!f) return;
+        f.card.links.splice(f.index, 1);
+        save();
+        render();
+      },
+    });
+  }
 });
 
 /* ---------- Recherche ---------- */
@@ -2915,6 +2937,142 @@ function archiveDialog(card) {
   });
 }
 
+/* ---------- Doublons ----------
+ * Deux adresses désignent le même lien à http/https, « www. », majuscules et « / » final près.
+ * La fiche d'un lien prévient pendant la saisie, une adresse glissée depuis le navigateur aussi,
+ * et menu ⋮ → Doublons… liste les adresses enregistrées plusieurs fois. */
+
+const urlKey = (u) => String(u || '').trim().replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
+
+/** Chaque lien, actif ou archivé, avec sa carte et sa page. */
+function* allLinks() {
+  for (const page of state.pages) {
+    for (const card of page.columns.flat()) {
+      for (const link of card.links) yield { page, card, link, archived: false };
+      for (const link of card.archived ?? []) yield { page, card, link, archived: true };
+    }
+  }
+}
+
+/** Les exemplaires déjà enregistrés d'une adresse, sauf le lien `exceptId`. */
+function linksWithUrl(url, exceptId) {
+  const k = urlKey(url);
+  return k ? [...allLinks()].filter((f) => f.link.id !== exceptId && urlKey(f.link.url) === k) : [];
+}
+
+const placeOf = ({ page, card, archived }) =>
+  `${archived ? 'les archives de ' : ''}« ${card.title || 'Sans titre'} » (page ${page.name})`;
+
+/** « Déjà dans « Outils » (page Pro). », ou '' si l'adresse n'est enregistrée nulle part. */
+function duplicateNote(found) {
+  if (!found.length) return '';
+  const more = found.length - 1;
+  return `Déjà dans ${placeOf(found[0])}${more ? `, et à ${more === 1 ? '1 autre endroit' : `${more} autres endroits`}` : ''}.`;
+}
+
+function duplicateGroups() {
+  const groups = new Map();
+  for (const f of allLinks()) {
+    const k = urlKey(f.link.url);
+    if (!k) continue;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(f);
+  }
+  return [...groups.values()].filter((g) => g.length > 1);
+}
+
+function duplicatesHint() {
+  const n = duplicateGroups().length;
+  return n ? plural(n, 'adresse') : 'aucun';
+}
+
+/** Affiche un lien dans sa carte, ou ouvre les archives de la carte s'il y est rangé. */
+function showLink({ page, card, link, archived }) {
+  dlg.close();
+  if (archived) { archiveDialog(card); return; }
+  if (state.activePage !== page.id) setActivePage(page.id);
+  if (card.collapsed) { card.collapsed = false; save(); render(); }
+  flash(link.id);
+}
+
+function duplicatesDialog() {
+  const list = h('div', { class: 'dup-list' });
+  const undoRow = h('p', { class: 'archive-undo', hidden: true });
+  let removed = null; // dernière suppression, pour « Annuler »
+
+  const remove = (f) => {
+    const from = f.archived ? f.card.archived : f.card.links;
+    const at = from?.findIndex((l) => l.id === f.link.id) ?? -1;
+    if (at < 0) return;
+    from.splice(at, 1);
+    if (f.archived && !from.length) delete f.card.archived;
+    removed = { ...f, at };
+    save();
+    render();
+    undoRow.replaceChildren(`« ${displayTitle(f.link)} » supprimé de ${placeOf(f)}. `,
+      h('button', { type: 'button', class: 'linkish', onclick: undo }, 'Annuler'));
+    undoRow.hidden = false;
+    paint();
+  };
+  const undo = () => {
+    const r = removed;
+    if (!r) return;
+    removed = null;
+    undoRow.hidden = true;
+    const card = findCard(r.card.id)?.card;
+    if (card) {
+      const into = r.archived ? (card.archived ??= []) : card.links;
+      into.splice(Math.min(r.at, into.length), 0, r.link);
+      save();
+      render();
+    }
+    paint();
+  };
+
+  const paint = () => {
+    const groups = duplicateGroups();
+    list.replaceChildren(...(groups.length ? groups.map((group) => h('div', { class: 'dup-group' },
+      h('div', { class: 'dup-head' }, iconFor(group[0].link),
+        h('span', { class: 'dup-title' }, displayTitle(group[0].link)),
+        h('span', { class: 'dup-url', title: group[0].link.url }, group[0].link.url.replace(/^https?:\/\/(www\.)?/i, ''))),
+      group.map((f) => h('div', { class: 'dup-item' },
+        h('span', { class: 'dup-where' }, `${f.page.name} › ${f.card.title || 'Sans titre'}${f.archived ? ' (archives)' : ''}`),
+        h('span', { class: 'archive-date', title: addedLabel(f.link) }, shortDate(f.link.addedAt)),
+        h('button', { type: 'button', class: 'btn small', onclick: () => showLink(f) }, 'Voir'),
+        h('button', {
+          type: 'button', class: 'icon-btn', 'data-dup': f.link.id, title: 'Supprimer cet exemplaire',
+          'aria-label': `Supprimer l’exemplaire de ${placeOf(f)}`, html: I.trash,
+          onclick: (e) => {
+            if (e.currentTarget.dataset.confirm === '1') { remove(f); return; }
+            // Premier clic : la corbeille devient « Confirmer » ; rien n'est supprimé sans ce second clic.
+            paint();
+            const again = list.querySelector(`[data-dup="${f.link.id}"]`);
+            if (!again) return;
+            again.dataset.confirm = '1';
+            again.className = 'btn small danger';
+            again.textContent = 'Confirmer';
+            again.title = `Supprimer cet exemplaire de ${placeOf(f)}`;
+            again.focus();
+          },
+        })))))
+      : [h('p', { class: 'field-hint' }, 'Aucun doublon : chaque adresse n’est enregistrée qu’une fois.')]));
+  };
+  paint();
+
+  const synced = syncReady() && state.pages.some((p) => p.sync);
+  openDialog({
+    title: 'Doublons',
+    sheet: true,
+    body: [
+      h('p', { class: 'field-hint' }, 'Les adresses enregistrées plusieurs fois, liens archivés compris. « Voir » montre le lien dans sa carte.'),
+      synced ? h('p', { class: 'field-hint' }, 'Supprimer un exemplaire d’une page synchronisée le supprime aussi sur tes autres appareils.') : null,
+      undoRow,
+      list,
+    ],
+    actions: [{ label: 'Fermer', kind: 'primary', submit: true }],
+  });
+}
+
 /* ---------- Démarrage ---------- */
 
 window.addEventListener('storage', (e) => {
@@ -2999,18 +3157,6 @@ function sharedLink(params) {
   return { url, title: title.slice(0, 200) };
 }
 
-function findLinkByUrl(url) {
-  const key = (u) => u.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/+$/, '').toLowerCase();
-  const k = key(url);
-  for (const page of state.pages) {
-    for (const card of page.columns.flat()) {
-      const link = card.links.find((l) => key(l.url) === k);
-      if (link) return { page, card, link };
-    }
-  }
-  return null;
-}
-
 function handleShare() {
   const params = new URLSearchParams(location.search);
   if (![...params.keys()].some((k) => k.startsWith('share_'))) return;
@@ -3020,13 +3166,11 @@ function handleShare() {
     toast('Aucune adresse web trouvée dans ce partage.');
     return;
   }
-  const dup = findLinkByUrl(url);
   const lastCard = localStorage.getItem(SHARE_CARD_KEY);
   linkDialog({
     url,
     title,
     cardId: lastCard && findCard(lastCard) ? lastCard : undefined,
-    note: dup ? `Ce lien est déjà dans « ${dup.card.title || 'Sans titre'} » (page ${dup.page.name}).` : '',
     onSaved: (card) => localStorage.setItem(SHARE_CARD_KEY, card.id),
   });
 }

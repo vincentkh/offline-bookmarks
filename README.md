@@ -131,6 +131,12 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   Pas d'équivalent sur iPhone, Safari ne le permet pas aux applis web.
 - **Recherche** : le champ au centre de la barre du haut (la loupe sur téléphone), ou la touche `/`,
   puis `↑` `↓` et `Entrée` pour ouvrir le lien choisi.
+- **Doublons** : la fiche d'un lien prévient dès que l'adresse saisie est déjà enregistrée
+  (« Déjà dans « Outils » (page Pro) »), sans empêcher de l'ajouter ; une adresse glissée depuis le
+  navigateur aussi, avec « Annuler » dans la notification. Menu ⋮ → **Doublons…** liste les adresses
+  enregistrées plusieurs fois, liens archivés compris : « Voir » montre le lien dans sa carte, la
+  corbeille supprime un exemplaire (après confirmation). Deux adresses comptent comme identiques à
+  http/https, « www. », majuscules et « / » final près.
 - **Rien n'est supprimé sans confirmation** : un lien, une carte, une page, un lien archivé, ou
   toutes les pages lors d'un import « Tout remplacer ». Ensuite, le bouton « Annuler » de la
   notification revient encore en arrière.

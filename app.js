@@ -522,7 +522,6 @@ function openCardMenu(anchor, card) {
   const openLabel = total === 1 ? 'Ouvrir le lien' : total > MAX_OPEN ? `Ouvrir les ${MAX_OPEN} premiers liens` : `Ouvrir les ${total} liens`;
   openMenu(anchor, [
     total && { label: openLabel, icon: I.external, hint: total > MAX_OPEN ? `sur ${total}` : '', fn: () => openLinks(webUrls(card).slice(0, MAX_OPEN), total) },
-    { label: 'Ajouter un lien', icon: I.plus, fn: () => linkDialog({ cardId: card.id }) },
     { label: 'Titre, taille et affichage…', icon: I.sliders, fn: () => cardSettings(card) },
     (card.archiveAfter || card.archived?.length) && {
       label: `Liens archivés (${card.archived?.length ?? 0})…`,
@@ -530,7 +529,6 @@ function openCardMenu(anchor, card) {
       hint: card.archiveAfter ? `après ${card.archiveAfter} j` : '',
       fn: () => archiveDialog(card),
     },
-    { label: card.collapsed ? 'Déplier' : 'Replier', icon: I.chevron, fn: () => toggleCollapse(card) },
     '-',
     { label: 'Supprimer la carte', icon: I.trash, danger: true, fn: () => deleteCard(card) },
   ]);

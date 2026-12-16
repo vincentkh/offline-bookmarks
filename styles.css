@@ -216,6 +216,7 @@ body.resizing-cols, body.resizing-cols * { cursor: col-resize !important; user-s
   font-size: 14px; font-weight: 650;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.card-title, .card .count { cursor: pointer; }
 body.editing .card-title, .card-editing .card-title { cursor: text; text-decoration: underline dotted var(--muted); text-underline-offset: 3px; }
 .chev { width: 28px; height: 28px; }
 .chev svg { transition: transform 0.15s; }

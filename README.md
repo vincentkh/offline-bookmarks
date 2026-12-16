@@ -69,6 +69,8 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
 - **Mode édition** : le crayon en haut (ou la touche `E`). Toucher un lien ouvre sa fiche
   (adresse, titre, carte, icône personnalisée, suppression) ; toucher le titre d'une carte ouvre
   ses réglages. Des boutons « Ajouter un lien » et « Nouvelle carte » apparaissent.
+- **Plier / déplier une carte** : un clic sur son titre (ou sur la flèche). En mode édition, le
+  titre ouvre plutôt les réglages de la carte.
 - **Ajouter un lien à une carte** : le **+** dans l'en-tête de la carte ouvre « Ajouter un lien »
   avec cette carte déjà choisie. Sur PC, les boutons + ✎ ⋯ d'une carte apparaissent au survol ;
   sur téléphone, ils sont toujours visibles.

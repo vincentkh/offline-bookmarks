@@ -960,7 +960,11 @@ board.addEventListener('click', (e) => {
     else if (linkEl.getAttribute('href') === '#') e.preventDefault();
     return;
   }
-  if (cardEditing(card.id) && t.closest('.card-title')) cardSettings(card);
+  if (t.closest('.card-title, .count')) {
+    // Mode édition : réglages de la carte ; sinon le titre plie / déplie la carte, comme la flèche.
+    if (cardEditing(card.id)) cardSettings(card);
+    else toggleCollapse(card);
+  }
 });
 
 tabsEl.addEventListener('click', (e) => {

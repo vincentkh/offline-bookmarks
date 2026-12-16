@@ -490,7 +490,7 @@ function openMainMenu(anchor) {
     { label: 'Nouvelle carte', icon: I.card, fn: () => cardDialog() },
     { label: 'Nouvelle page', icon: I.page, fn: () => pageDialog() },
     { label: 'Page : nom et colonnes…', icon: I.columns, fn: () => pageDialog(currentPage()) },
-    state.pages.length > 1 && { label: `Supprimer la page « ${currentPage().name} »`, icon: I.trash, danger: true, fn: () => deletePage(currentPage()) },
+    { label: `Supprimer la page « ${currentPage().name} »…`, icon: I.trash, danger: true, fn: () => confirmDeletePage(currentPage()) },
     '-',
     { label: `Thème ${THEME_LABEL[state.settings.theme]}`, icon: I.theme, hint: 'changer', fn: cycleTheme },
     { label: 'Fond d’écran…', icon: I.image, fn: wallpaperDialog },
@@ -773,7 +773,7 @@ function pageDialog(page) {
     title: page ? 'Modifier la page' : 'Nouvelle page',
     body,
     actions: [
-      page && state.pages.length > 1 && { label: 'Supprimer la page', kind: 'danger', fn: () => deletePage(page) },
+      page && { label: 'Supprimer la page…', kind: 'danger', fn: () => confirmDeletePage(page) },
       { label: 'Annuler' },
       {
         label: page ? 'Enregistrer' : 'Créer',
@@ -824,8 +824,28 @@ function deleteCard(card) {
 function deletePage(page) {
   withUndo(`Page « ${page.name} » supprimée`, () => {
     state.pages = state.pages.filter((p) => p.id !== page.id);
-    if (state.activePage === page.id) state.activePage = state.pages[0].id;
+    if (!state.pages.length) state.pages.push(newPage('Page')); // il reste toujours une page, vide au besoin
+    if (!state.pages.some((p) => p.id === state.activePage)) state.activePage = state.pages[0].id;
   });
+}
+
+/** Demande confirmation avant de supprimer une page ; renvoie false pour que la fenêtre appelante reste ouverte. */
+function confirmDeletePage(page) {
+  const cards = page.columns.flat();
+  const links = cards.reduce((n, c) => n + c.links.length, 0);
+  const body = [h('p', null, cards.length ? `Elle contient ${plural(cards.length, 'carte')} et ${plural(links, 'lien')}.` : 'Elle est vide.')];
+  if (page.sync && syncReady()) body.push(h('p', null, 'Elle est synchronisée : elle sera aussi supprimée de tes autres appareils.'));
+  if (state.pages.length === 1) body.push(h('p', null, 'C’est ta dernière page : une page vide la remplacera.'));
+  body.push(h('p', { class: 'field-hint' }, 'Tu pourras encore annuler juste après, depuis la notification.'));
+  openDialog({
+    title: `Supprimer la page « ${page.name} » ?`,
+    body,
+    actions: [
+      { label: 'Annuler' },
+      { label: 'Supprimer la page', kind: 'danger', fn: () => deletePage(page) },
+    ],
+  });
+  return false;
 }
 
 function movePage(page, dir) {

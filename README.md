@@ -72,8 +72,9 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
 - **Réglages d'une carte** : bouton ⋯ de la carte → **Titre, taille et affichage…**. Les curseurs
   s'appliquent en direct ; « Appliquer ces réglages à toute la page » les recopie sur les autres cartes.
 - **Pages** : le `+` à côté des onglets en crée une (ou menu ⋮ → **Nouvelle page**) ;
-  menu ⋮ → **Supprimer la page « … »** supprime la page affichée (« Annuler » pour revenir en
-  arrière) ; double-clic sur un onglet (ou menu ⋮ → **Page : nom et colonnes…**) pour la renommer,
+  menu ⋮ → **Supprimer la page « … »…** supprime la page affichée, après confirmation
+  (« Annuler » dans la notification pour revenir en arrière) ; si c'était la dernière, une page
+  vide la remplace ; double-clic sur un onglet (ou menu ⋮ → **Page : nom et colonnes…**) pour la renommer,
   changer son nombre de colonnes ou la déplacer.
 - **Largeur des colonnes** : sur grand écran, en mode édition, une poignée apparaît entre deux
   colonnes ; la faire glisser élargit l'une et rétrécit l'autre (au clavier : Tab jusqu'à la

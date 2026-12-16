@@ -153,6 +153,12 @@ adresse précise : le PC et le téléphone ont chacun leur copie, et `localhost`
 
 Effacer les données du site dans le navigateur efface aussi les favoris : gardez un export récent.
 
+**Rappel de sauvegarde** : les pages qui n'existent que sur cet appareil (non synchronisées) ne sont
+protégées que par un export. Si elles ont changé depuis le dernier export **Exporter une sauvegarde**
+et que celui-ci date de plus de 14 jours (ou n'a jamais été fait), un message le rappelle à
+l'ouverture, au plus une fois par jour : **Exporter**, ou **Plus tard** pour une semaine de répit.
+Rien ne s'affiche si tout est synchronisé, ni pour les pages d'exemple jamais modifiées.
+
 ## Synchronisation entre appareils (facultative)
 
 Seules les pages **cochées** sont synchronisées ; les autres ne quittent jamais l'appareil.

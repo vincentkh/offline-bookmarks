@@ -586,13 +586,17 @@ function flash(id) {
 /* ---------- Notification ---------- */
 
 let toastTimer = 0;
-function toast(message, action) {
+/** Message en bas de l'écran ; `action` : un bouton ou une liste de boutons { label, fn }.
+ * `sticky` : il reste affiché jusqu'à ce qu'on choisisse (ou qu'un autre message le remplace). */
+function toast(message, action, { sticky = false } = {}) {
   const el = $('#toast');
-  el.replaceChildren(h('span', null, message));
-  if (action) el.append(h('button', { type: 'button', class: 'toast-btn', onclick: () => { el.hidden = true; action.fn(); } }, action.label));
+  const actions = [action].flat().filter(Boolean);
+  el.replaceChildren(h('span', null, message),
+    ...actions.map((a) => h('button', { type: 'button', class: 'toast-btn', onclick: () => { el.hidden = true; a.fn(); } }, a.label)));
   el.hidden = false;
+  el.dataset.kind = sticky ? 'sticky' : '';
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.hidden = true; }, action ? 6500 : 3500);
+  if (!sticky) toastTimer = setTimeout(() => { el.hidden = true; }, actions.length ? 6500 : 3500);
 }
 
 /* ---------- Menus ---------- */
@@ -1770,6 +1774,57 @@ function download(name, text, type) {
 
 function exportJson() {
   download(`favoris-${today()}.json`, JSON.stringify({ ...state, exportedAt: new Date().toISOString() }, null, 2), 'application/json');
+  backupDone();
+}
+
+/* Rappel de sauvegarde : les pages qui n'existent que sur cet appareil (non synchronisées) ne sont
+ * protégées que par un export. Si elles ont changé depuis le dernier export et qu'il date de plus de
+ * BACKUP_DAYS jours (ou n'a jamais été fait), un message le rappelle, au plus une fois par jour ;
+ * « Plus tard » le repousse d'une semaine. Rien pour les pages d'exemple jamais modifiées. */
+const BACKUP_KEY = 'favoris:backup'; // { at, sig, snooze, shownAt } : dernier export, empreinte des pages locales
+const BACKUP_DAYS = 14;
+
+function localOnlyPages() {
+  return state.pages.filter((p) => !(p.sync && syncMeta?.repo) && !isUntouchedExample(p)
+    && p.columns.flat().some((c) => c.links.length || c.archived?.length || c.events?.length));
+}
+
+/** Empreinte des pages locales (plier une carte ne compte pas comme un changement). */
+function pagesSig(pages) {
+  const text = JSON.stringify(pages.map((p) => ({ ...p, sync: undefined, columns: p.columns.map((col) => col.map((c) => ({ ...c, collapsed: undefined }))) })));
+  let x = 0x811c9dc5; // FNV-1a, 32 bits
+  for (let i = 0; i < text.length; i++) x = Math.imul(x ^ text.charCodeAt(i), 0x01000193) >>> 0;
+  return `${text.length}-${x.toString(36)}`;
+}
+
+function backupDone() {
+  localStorage.setItem(BACKUP_KEY, JSON.stringify({ at: Date.now(), sig: pagesSig(localOnlyPages()) }));
+  if ($('#toast').dataset.kind === 'backup') $('#toast').hidden = true;
+}
+
+function backupCheck() {
+  if (dlg.open || drag) return;
+  const pages = localOnlyPages();
+  if (!pages.length) return;
+  const b = readJson(BACKUP_KEY, {});
+  const now = Date.now();
+  if (b.sig === pagesSig(pages)) return; // rien de changé depuis le dernier export
+  // Jamais exporté : on compte depuis le plus ancien lien de ces pages.
+  const oldest = Math.min(now, ...pages.flatMap((p) => p.columns.flat().flatMap((c) => c.links.map((l) => l.addedAt || now))));
+  const since = b.at || oldest;
+  if (now - since < BACKUP_DAYS * DAY_MS || now < (b.snooze ?? 0) || now - (b.shownAt ?? 0) < 20 * 60 * 60 * 1000) return;
+  localStorage.setItem(BACKUP_KEY, JSON.stringify({ ...b, shownAt: now }));
+  const names = pages.map((p) => `« ${p.name} »`);
+  const who = !syncMeta?.repo ? 'Tes favoris n’existent'
+    : pages.length === 1 ? `La page ${names[0]} n’existe`
+    : pages.length <= 3 ? `Les pages ${names.slice(0, -1).join(', ')} et ${names.at(-1)} n’existent`
+    : `${pages.length} pages n’existent`;
+  const days = Math.floor((now - since) / DAY_MS);
+  toast(`${who} que sur cet appareil. ${b.at ? `Dernière sauvegarde il y a ${plural(days, 'jour')}.` : 'Aucune sauvegarde pour l’instant.'}`, [
+    { label: 'Exporter', fn: exportJson },
+    { label: 'Plus tard', fn: () => localStorage.setItem(BACKUP_KEY, JSON.stringify({ ...readJson(BACKUP_KEY, {}), snooze: Date.now() + 7 * DAY_MS })) },
+  ], { sticky: true });
+  $('#toast').dataset.kind = 'backup';
 }
 
 function exportHtml() {
@@ -3180,5 +3235,6 @@ applyWallpaper();
 handleShare();
 startSync();
 autoArchive();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) autoArchive(); });
+setTimeout(backupCheck, 4000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { autoArchive(); setTimeout(backupCheck, 1500); } });
 setInterval(() => { if (!document.hidden) autoArchive(); }, 60 * 60 * 1000);

@@ -147,6 +147,14 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   passés** : « Modifier » lui donne une nouvelle date (il revient dans la carte), la corbeille le
   supprime. Les rappels se règlent dans bouton ⋯ → **Rappels…** (voir plus bas). On ne peut pas
   glisser de lien dans une carte d'événements.
+- **Lien d'ajout d'un événement** : une adresse comme
+  `https://vincentkh.github.io/offline-bookmarks/?evenement=MEP%20v4.2&date=2026-12-20&fin=2026-12-27`
+  ouvre la fiche « Nouvel événement » déjà remplie ; rien n'est ajouté avant **Ajouter**. `fin`
+  (dernier jour) et `carte` (titre de la carte d'événements) sont facultatifs ; dates AAAA-MM-JJ ou
+  JJ/MM/AAAA. Un événement identique déjà présent est signalé ; sans carte d'événements, une carte
+  « Événements » est créée à l'ajout. Pratique pour qu'un assistant comme Claude prépare un
+  événement : bouton ⋯ d'une carte d'événements → **Lien d'ajout…** montre des exemples et
+  **Copier les consignes**, un texte à donner à Claude (ou à mettre dans ses instructions).
 - **Rien n'est supprimé sans confirmation** : un lien, un événement, une carte, une page, un lien archivé, ou
   toutes les pages lors d'un import « Tout remplacer ». Ensuite, le bouton « Annuler » de la
   notification revient encore en arrière.

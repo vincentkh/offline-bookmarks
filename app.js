@@ -42,6 +42,7 @@ const I = {
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
   bell: '<svg viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4l2-2zM10 21h4"/></svg>',
+  link: '<svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></svg>',
 };
 
 /* ---------- Outils ---------- */
@@ -3529,21 +3530,27 @@ function openEventsCardMenu(anchor, card) {
     { label: 'Ajouter un événement', icon: I.plus, fn: () => eventDialog({ cardId: card.id }) },
     { label: 'Paramètres…', icon: I.sliders, fn: () => cardSettings(card) },
     { label: 'Rappels…', icon: I.bell, hint: remindersHint(), fn: remindersDialog },
+    { label: 'Lien d’ajout…', icon: I.link, hint: 'pour Claude', fn: eventLinkDialog },
     { label: `Événements passés (${past})…`, icon: I.archive, fn: () => pastEventsDialog(card) },
     '-',
     { label: 'Supprimer la carte…', icon: I.trash, danger: true, fn: () => confirmDeleteCard(card) },
   ]);
 }
 
-function eventDialog({ eventId, cardId } = {}) {
+const EVENT_CARD_KEY = 'favoris:event-card'; // dernière carte d'événements utilisée
+
+/** Fiche d'un événement. `prefill` { text, date, end } : valeurs proposées (lien d'ajout) ; `note` : un
+ * message en tête. Sans carte d'événements, une carte « Événements » est créée à l'enregistrement. */
+function eventDialog({ eventId, cardId, prefill = {}, note = '' } = {}) {
   const found = eventId ? findEvent(eventId) : null;
   const ev = found?.ev;
   const cards = state.pages.flatMap((p) => p.columns.flat().filter(isEventsCard).map((c) => ({ page: p, card: c })));
-  if (!cards.length) return;
-  const defaultCard = found?.card.id ?? (isEventsCard(findCard(cardId)?.card) ? cardId : cards[0].card.id);
-  const textIn = h('input', { type: 'text', value: ev?.text ?? '', placeholder: 'Ex. : Astreinte, MEP v4.2, rendez-vous…', autofocus: !ev, maxlength: 300 });
-  const dateIn = h('input', { type: 'date', value: ev?.date ?? '' });
-  const endIn = h('input', { type: 'date', value: ev?.end ?? '', min: ev?.date ?? '' });
+  if (eventId && !ev) return;
+  const lastUsed = localStorage.getItem(EVENT_CARD_KEY);
+  const defaultCard = found?.card.id ?? [cardId, lastUsed].find((id) => isEventsCard(findCard(id)?.card)) ?? cards[0]?.card.id;
+  const textIn = h('input', { type: 'text', value: ev?.text ?? prefill.text ?? '', placeholder: 'Ex. : Astreinte, MEP v4.2, rendez-vous…', autofocus: !ev, maxlength: 300 });
+  const dateIn = h('input', { type: 'date', value: ev?.date ?? prefill.date ?? '' });
+  const endIn = h('input', { type: 'date', value: ev?.end ?? prefill.end ?? '', min: ev?.date ?? prefill.date ?? '' });
   const err = h('p', { class: 'field-error', hidden: true });
   dateIn.addEventListener('change', () => { endIn.min = dateIn.value; err.hidden = true; });
   endIn.addEventListener('change', () => { err.hidden = true; });
@@ -3555,11 +3562,13 @@ function eventDialog({ eventId, cardId } = {}) {
   openDialog({
     title: ev ? 'Modifier l’événement' : 'Nouvel événement',
     body: [
+      note ? h('p', { class: 'dlg-note' }, note) : null,
       field('Description', textIn),
       h('div', { class: 'row-2' }, field('Date', dateIn), field('Jusqu’au', endIn)),
       h('p', { class: 'field-hint' }, '« Jusqu’au » est facultatif : le dernier jour d’une astreinte, de congés… Rappel la veille et le jour même.'),
       err,
       cardIn ? field('Carte', cardIn) : null,
+      cards.length ? null : h('p', { class: 'field-hint' }, `Une carte « Événements » sera créée sur la page ${currentPage().name}.`),
       ev?.archivedAt ? h('p', { class: 'dlg-note' }, 'Événement passé : avec une date à venir, il revient dans la carte.') : null,
     ],
     actions: [
@@ -3576,8 +3585,13 @@ function eventDialog({ eventId, cardId } = {}) {
           if (end && !validDay(end)) return say('Date de fin invalide.', endIn);
           if (end && end < date) return say('Le dernier jour doit venir après le premier.', endIn);
           if (end === date) end = '';
-          const target = findCard(cardIn?.value ?? defaultCard)?.card;
+          let target = findCard(cardIn?.value ?? defaultCard)?.card;
+          if (!target && !cards.length) {
+            target = Object.assign(newCard('Événements', currentPage().columns.flat().find(isLinkCard)), { kind: 'events', events: [] });
+            lightestColumn(currentPage()).push(target);
+          }
           if (!isEventsCard(target)) return false;
+          localStorage.setItem(EVENT_CARD_KEY, target.id);
           const text = textIn.value.trim().slice(0, 300);
           let saved = ev;
           if (ev) {
@@ -3619,6 +3633,69 @@ function confirmDeleteEvent(ev) {
       const g = findEvent(ev.id);
       if (g) g.card.events.splice(g.index, 1);
     }),
+  });
+}
+
+/* Lien d'ajout : ./?evenement=MEP%20v4.2&date=2026-12-20&fin=2026-12-27&carte=Astreintes ouvre la fiche
+ * « Nouvel événement » déjà remplie. Un assistant (Claude…) peut ainsi proposer un événement par un
+ * lien : rien n'est ajouté sans « Ajouter ». `fin` et `carte` sont facultatifs ; dates AAAA-MM-JJ
+ * (ou JJ/MM/AAAA). */
+
+const appBase = () => new URL('./', location.href).href;
+
+function linkDay(s) {
+  const t = String(s ?? '').trim();
+  if (validDay(t)) return t;
+  const m = t.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  const d = m ? `${m[3]}-${pad2(m[2])}-${pad2(m[1])}` : '';
+  return validDay(d) ? d : '';
+}
+
+function handleEventLink() {
+  const params = new URLSearchParams(location.search);
+  if (!params.has('evenement') && !params.has('date')) return;
+  history.replaceState(null, '', location.pathname + location.hash); // un rechargement ne la rouvre pas
+  const text = (params.get('evenement') ?? '').trim().slice(0, 300);
+  const rawDate = (params.get('date') ?? '').trim();
+  const date = linkDay(rawDate);
+  const end = linkDay(params.get('fin'));
+  const cards = state.pages.flatMap((p) => p.columns.flat().filter(isEventsCard));
+  const wanted = fold((params.get('carte') ?? '').trim());
+  const card = wanted ? cards.find((c) => fold(c.title || '') === wanted) : null;
+  const notes = ['Événement proposé par un lien : vérifie-le, puis « Ajouter ».'];
+  if (rawDate && !date) notes.push(`Date illisible dans le lien : « ${rawDate} ».`);
+  if (wanted && !card && cards.length) notes.push(`Pas de carte « ${params.get('carte')} » : choisis-en une.`);
+  const same = date && cards.flatMap((c) => c.events.map((e) => ({ c, e }))).find(({ e }) => e.date === date && fold(e.text) === fold(text));
+  if (same) notes.push(`Il existe déjà dans « ${same.c.title || 'Sans titre'} »${same.e.archivedAt ? ' (événements passés)' : ''}.`);
+  eventDialog({ cardId: card?.id, prefill: { text, date, end }, note: notes.join(' ') });
+}
+
+function eventLinkDialog() {
+  const base = appBase();
+  const example = `${base}?evenement=${encodeURIComponent('MEP v4.2')}&date=${addDays(dayOf(), 7)}`;
+  const range = `${base}?evenement=${encodeURIComponent('Astreinte')}&date=${addDays(dayOf(), 14)}&fin=${addDays(dayOf(), 20)}`;
+  const brief = `Pour ajouter un événement à mon appli Favoris, donne-moi un lien cliquable de la forme ${base}?evenement=DESCRIPTION&date=AAAA-MM-JJ`
+    + ' ; ajoute &fin=AAAA-MM-JJ pour un événement de plusieurs jours (dernier jour inclus), et &carte=TITRE pour choisir la carte d’événements.'
+    + ' Encode les espaces et les caractères spéciaux (%20…). Un lien par événement.';
+  openDialog({
+    title: 'Lien d’ajout d’un événement',
+    sheet: true,
+    body: [
+      h('p', null, 'Un lien de cette forme ouvre la fiche « Nouvel événement » déjà remplie : il reste à vérifier, puis « Ajouter ». Rien n’est ajouté sans toi.'),
+      h('a', { class: 'link-example', href: example }, example),
+      h('ul', { class: 'help-list' },
+        h('li', null, h('strong', null, 'evenement'), ' : la description.'),
+        h('li', null, h('strong', null, 'date'), ' : le jour, AAAA-MM-JJ (ou JJ/MM/AAAA).'),
+        h('li', null, h('strong', null, 'fin'), ' (facultatif) : le dernier jour, pour une astreinte ou des congés.'),
+        h('li', null, h('strong', null, 'carte'), ' (facultatif) : le titre de la carte d’événements.')),
+      h('a', { class: 'link-example', href: range }, range),
+      h('p', { class: 'field-hint' }, 'Pour que Claude te prépare ces liens, colle-lui ces consignes (ou mets-les dans ses instructions) :'),
+      h('p', { class: 'link-example' }, brief),
+    ],
+    actions: [
+      { label: 'Copier les consignes', fn: () => { navigator.clipboard.writeText(brief).then(() => toast('Consignes copiées'), () => toast('Copie impossible')); return false; } },
+      { label: 'Fermer', kind: 'primary', submit: true },
+    ],
   });
 }
 
@@ -4180,6 +4257,7 @@ function handleShare() {
 render();
 applyWallpaper();
 handleShare();
+handleEventLink();
 startSync();
 autoArchive();
 setTimeout(backupCheck, 4000);

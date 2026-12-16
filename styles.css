@@ -576,3 +576,9 @@ details > summary { cursor: pointer; color: var(--muted); font-size: 13px; margi
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ok-line { color: #5fd08f; } }
 a.btn { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
 a.btn.primary { color: #fff; }
+.link-example {
+  display: block; margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--hover);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.45;
+  word-break: break-all; color: var(--text); user-select: text; -webkit-user-select: text;
+}
+a.link-example { color: var(--accent); }

@@ -2567,8 +2567,19 @@ function applyMerged(merged) {
   render();
 }
 
+const syncClient = () => githubClient({ token: syncSecrets.token, repo: syncMeta.repo, api: GITHUB_API });
+
+/** Le genre d'appareil, noté dans chaque version enregistrée sur GitHub. */
+function deviceName() {
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) return /Mobile/i.test(ua) ? 'téléphone' : 'tablette';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  return 'PC';
+}
+
 async function runSync(localOnly) {
-  const client = githubClient({ token: syncSecrets.token, repo: syncMeta.repo, api: GITHUB_API });
+  const client = syncClient();
   for (let attempt = 0; attempt < 4; attempt++) {
     const base = readJson(SYNC_BASE_KEY, null); // { sha, doc } : dernier état commun
     const myWall = await wallpaperForSync();
@@ -2607,7 +2618,7 @@ async function runSync(localOnly) {
     if (!remoteDoc || canonical(merged) !== canonical(remoteDoc)) {
       const envelope = await seal(syncSecrets.key, syncMeta.kdf, { ...merged, updatedAt: Date.now() });
       try {
-        sha = await client.write(envelope, sha);
+        sha = await client.write(envelope, sha, `Favoris : synchronisation (${deviceName()})`);
       } catch (err) {
         if (err.status === 409) continue; // modifié entre-temps par un autre appareil : on refusionne
         throw err;
@@ -2772,6 +2783,8 @@ function syncDialog() {
       field('Pages synchronisées', list, 'Les pages non cochées restent uniquement sur cet appareil.'),
       field('Fond d’écran', h('label', { class: 'check' }, wallBox, 'Le même sur mes appareils'),
         'Le dernier fond choisi est repris partout. Une image de l’appareil est chiffrée et envoyée une seule fois. Décoche pour garder un fond propre à cet appareil.'),
+      field('Versions précédentes', h('button', { type: 'button', class: 'btn', onclick: () => historyDialog() }, 'Voir les versions précédentes…'),
+        'Pour retrouver un lien, une carte ou une page supprimés, ou revenir à un état antérieur.'),
       h('p', { class: 'field-hint' }, `Dépôt ${syncMeta.repo} · contenu chiffré avec ton mot de passe de synchro.`),
     ],
     actions: [
@@ -2850,6 +2863,245 @@ function syncSetupDialog() {
         },
       },
     ],
+  });
+}
+
+/* ---------- Versions précédentes de la synchro ----------
+ * Chaque synchro qui change quelque chose est un commit du fichier sur GitHub : l'historique du dépôt
+ * garde donc toutes les versions des pages synchronisées. On en relit une, on la compare à l'état
+ * actuel, et on remet ce qui a disparu depuis (un élément, ou tout). Les éléments remis gardent leur
+ * identifiant : pour la fusion, ce sont des ajouts de cet appareil, repris par les autres. */
+
+const versionLabel = (t) => {
+  const d = new Date(t);
+  return `${d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} à ${clock(t)}`;
+};
+const versionDevice = (message) => message.match(/\(([^)]+)\)\s*$/)?.[1] ?? '';
+
+let historyCache = null; // { repo, entries, page, done } : liste déjà chargée, pour « Retour »
+
+/** `back` : retour depuis une version, la liste déjà chargée est reprise telle quelle. */
+function historyDialog(back = false) {
+  if (!syncReady()) return;
+  if (!back || historyCache?.repo !== syncMeta.repo) historyCache = { repo: syncMeta.repo, entries: [], page: 0, done: false };
+  const cache = historyCache;
+  const status = h('p', { class: 'field-hint' });
+  const list = h('div', { class: 'version-list' });
+  const more = h('button', { type: 'button', class: 'btn', hidden: true }, 'Versions plus anciennes');
+  const paint = () => {
+    list.replaceChildren(...cache.entries.map((v, i) => h('button', { type: 'button', class: 'version-item', onclick: () => versionDialog(v, i === 0) },
+      h('span', { class: 'version-date' }, versionLabel(v.date)),
+      h('span', { class: 'version-meta' }, [i === 0 ? 'actuelle' : '', versionDevice(v.message)].filter(Boolean).join(' · ')))));
+    more.hidden = cache.done;
+  };
+  const load = async () => {
+    more.disabled = true;
+    status.textContent = 'Chargement…';
+    try {
+      const next = await syncClient().history(cache.page + 1);
+      cache.page += 1;
+      cache.entries.push(...next);
+      if (next.length < 30) cache.done = true;
+      status.textContent = cache.entries.length ? 'Choisis une version pour voir ce qui a disparu depuis, et le remettre.' : 'Aucune version sur GitHub pour l’instant.';
+    } catch (err) {
+      status.textContent = `Impossible de lire l’historique : ${err.message}.`;
+    }
+    more.disabled = false;
+    paint();
+  };
+  more.addEventListener('click', load);
+  openDialog({
+    title: 'Versions précédentes',
+    sheet: true,
+    syncSafe: true,
+    body: [
+      h('p', { class: 'field-hint' }, 'Chaque synchro qui change quelque chose enregistre une version de tes pages synchronisées. Les pages non synchronisées n’ont pas d’historique.'),
+      status,
+      list,
+      more,
+    ],
+    actions: [{ label: 'Fermer', kind: 'primary', submit: true }],
+  });
+  if (cache.entries.length) { status.textContent = 'Choisis une version pour voir ce qui a disparu depuis, et le remettre.'; paint(); }
+  else load();
+}
+
+/** Tous les identifiants présents sur cet appareil (pages, cartes, liens, événements). */
+function presentIds() {
+  const ids = new Set();
+  for (const p of state.pages) {
+    ids.add(p.id);
+    for (const c of p.columns.flat()) {
+      ids.add(c.id);
+      for (const x of [...c.links, ...(c.archived ?? []), ...(c.events ?? [])]) ids.add(x.id);
+    }
+  }
+  return ids;
+}
+
+/** Une copie de la carte, sans ce qui existe déjà ailleurs sur l'appareil. */
+function cardWithout(card, ids) {
+  const c = structuredClone(card);
+  c.links = c.links.filter((l) => !ids.has(l.id));
+  if (c.archived) c.archived = c.archived.filter((l) => !ids.has(l.id));
+  if (c.events) c.events = c.events.filter((e) => !ids.has(e.id));
+  return c;
+}
+
+/** Ce qui, dans une ancienne version, a disparu depuis : pages, cartes, puis liens et événements. */
+function missingSince(doc) {
+  const ids = presentIds();
+  const out = [];
+  doc.pages.forEach((page, order) => {
+    if (!ids.has(page.id)) { out.push({ kind: 'page', page, order }); return; }
+    page.columns.forEach((col, ci) => col.forEach((card, pos) => {
+      if (!ids.has(card.id)) { out.push({ kind: 'card', page, card, ci, pos }); return; }
+      card.links.forEach((link, at) => { if (!ids.has(link.id)) out.push({ kind: 'link', page, card, link, at, archived: false }); });
+      (card.archived ?? []).forEach((link, at) => { if (!ids.has(link.id)) out.push({ kind: 'link', page, card, link, at, archived: true }); });
+      (card.events ?? []).forEach((ev, at) => { if (!ids.has(ev.id)) out.push({ kind: 'event', page, card, ev, at }); });
+    }));
+  });
+  return out;
+}
+
+/** Remet un élément disparu, à sa place d'alors autant que possible. */
+function restoreMissing(m) {
+  const ids = presentIds();
+  if (m.kind === 'page') {
+    const page = structuredClone(m.page);
+    page.columns = page.columns.map((col) => col.filter((c) => !ids.has(c.id)).map((c) => cardWithout(c, ids)));
+    page.sync = true;
+    state.pages.splice(Math.min(m.order, state.pages.length), 0, page);
+    if (syncMeta?.detached) { delete syncMeta.detached[page.id]; saveSyncMeta(); }
+  } else if (m.kind === 'card') {
+    const page = findPage(m.page.id);
+    if (!page) return false;
+    const col = page.columns[Math.min(m.ci, page.columnCount - 1)];
+    col.splice(Math.min(m.pos, col.length), 0, cardWithout(m.card, ids));
+  } else {
+    const card = findCard(m.card.id)?.card;
+    if (!card) return false;
+    const item = structuredClone(m.kind === 'event' ? m.ev : m.link);
+    const into = m.kind === 'event' ? (card.events ??= []) : m.archived ? (card.archived ??= []) : card.links;
+    into.splice(Math.min(m.at, into.length), 0, item);
+  }
+  state = normalize(state);
+  save();
+  render();
+  return true;
+}
+
+function missingLabel(m) {
+  const where = (page, card) => `${card ? `« ${card.title || 'Sans titre'} », ` : ''}page ${page.name}`;
+  if (m.kind === 'page') return [`Page « ${m.page.name} »`, summary([m.page])];
+  if (m.kind === 'card') {
+    const n = m.card.links.length + (m.card.events?.length ?? 0);
+    return [`Carte « ${m.card.title || 'Sans titre'} »`, `${where(m.page)} · ${plural(n, m.card.events ? 'élément' : 'lien')}`];
+  }
+  if (m.kind === 'event') return [`${eventDateLabel(m.ev)} : ${m.ev.text || 'Sans description'}`, where(m.page, m.card)];
+  return [displayTitle(m.link), `${where(m.page, m.card)}${m.archived ? ' (archives)' : ''}`];
+}
+
+/** Remplace les pages synchronisées par celles d'une ancienne version (les pages locales ne bougent pas). */
+function replaceSyncedPages(pages) {
+  const localIds = new Set(state.pages.filter((p) => !p.sync).map((p) => p.id));
+  const queue = pages.filter((p) => !localIds.has(p.id)).map((p) => ({ ...structuredClone(p), sync: true }));
+  for (const p of queue) if (syncMeta?.detached) delete syncMeta.detached[p.id];
+  saveSyncMeta();
+  const result = [];
+  for (const p of state.pages) {
+    if (!p.sync) result.push(p);
+    else if (queue.length) result.push(queue.shift());
+  }
+  result.push(...queue);
+  state = normalize({ ...state, pages: result.length ? result : [newPage('Perso')] });
+}
+
+/** Ce qui a été ajouté aux pages synchronisées depuis une version (et disparaîtrait en y revenant). */
+function addedSince(doc) {
+  const old = new Set();
+  for (const p of doc.pages) {
+    old.add(p.id);
+    for (const c of p.columns.flat()) {
+      old.add(c.id);
+      for (const x of [...c.links, ...(c.archived ?? []), ...(c.events ?? [])]) old.add(x.id);
+    }
+  }
+  let pages = 0; let cards = 0; let items = 0;
+  for (const p of state.pages.filter((x) => x.sync)) {
+    if (!old.has(p.id)) pages++;
+    for (const c of p.columns.flat()) {
+      if (!old.has(c.id)) cards++;
+      for (const x of [...c.links, ...(c.archived ?? []), ...(c.events ?? [])]) if (!old.has(x.id)) items++;
+    }
+  }
+  return [pages && plural(pages, 'page'), cards && plural(cards, 'carte'), items && plural(items, 'élément')].filter(Boolean);
+}
+
+async function versionDialog(version, isCurrent) {
+  const status = h('p', { class: 'field-hint' }, 'Lecture de cette version…');
+  const list = h('div', { class: 'version-missing' });
+  const revert = h('button', { type: 'button', class: 'btn', hidden: true }, 'Revenir entièrement à cette version…');
+  const label = versionLabel(version.date);
+  openDialog({
+    title: `Version du ${label}`,
+    sheet: true,
+    syncSafe: true,
+    body: [status, list, revert],
+    actions: [
+      { label: 'Retour', fn: () => { historyDialog(true); return false; } },
+      { label: 'Fermer', kind: 'primary', submit: true },
+    ],
+  });
+  const shown = dlg.querySelector('form');
+  let doc;
+  try {
+    const file = await syncClient().readAt(version.sha);
+    if (!file) throw new Error('fichier absent de cette version');
+    if (file.envelope?.kdf?.salt !== syncMeta.kdf.salt) throw new Error('elle a été chiffrée avec un autre mot de passe de synchro');
+    const pages = (await unseal(syncSecrets.key, file.envelope)).pages ?? [];
+    doc = pages.length ? normalize({ pages }) : { pages: [] };
+  } catch (err) {
+    if (dlg.querySelector('form') === shown) status.textContent = `Cette version ne peut pas être lue : ${err instanceof WrongKeyError ? 'mot de passe de synchro différent' : err.message}.`;
+    return;
+  }
+  if (dlg.querySelector('form') !== shown) return; // fenêtre fermée ou remplacée entre-temps
+
+  const paint = () => {
+    const missing = missingSince(doc);
+    status.textContent = `À cette date : ${summary(doc.pages)}. ${missing.length
+      ? `${plural(missing.length, 'élément')} ${missing.length > 1 ? 'ont' : 'a'} disparu depuis :`
+      : 'Rien n’a disparu depuis.'}`;
+    const MAX = 100;
+    list.replaceChildren(...missing.slice(0, MAX).map((m) => {
+      const [main, sub] = missingLabel(m);
+      return h('div', { class: 'version-row' },
+        m.kind === 'link' ? iconFor(m.link) : null,
+        h('span', { class: 'version-text' }, h('span', { class: 'version-main' }, main), h('span', { class: 'version-sub' }, sub)),
+        h('button', {
+          type: 'button', class: 'btn small',
+          onclick: () => {
+            if (restoreMissing(m)) toast(`${main} : remis`);
+            else toast('Sa carte n’existe plus : remets d’abord la carte.');
+            paint();
+          },
+        }, 'Remettre'));
+    }), ...(missing.length > MAX ? [h('p', { class: 'field-hint' }, `… et ${missing.length - MAX} autres : « Revenir entièrement » les remet tous.`)] : []));
+    revert.hidden = isCurrent && !missing.length;
+  };
+  paint();
+
+  revert.addEventListener('click', () => {
+    const added = addedSince(doc);
+    confirmDelete({
+      title: `Revenir à la version du ${label} ?`,
+      lines: [
+        'Tes pages synchronisées reprendront leur état de ce moment-là, sur tous tes appareils. Tes pages non synchronisées ne changent pas.',
+        added.length ? `Ajouté depuis, et donc supprimé : ${added.join(', ')}.` : '',
+      ],
+      label: 'Revenir à cette version',
+      onConfirm: () => withUndo(`Version du ${label} rétablie`, () => replaceSyncedPages(doc.pages)),
+    });
   });
 }
 

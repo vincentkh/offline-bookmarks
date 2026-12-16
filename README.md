@@ -191,7 +191,14 @@ puis cocher les pages à synchroniser. Une page peut aussi être cochée dans sa
   (IndexedDB) ; le mot de passe de synchro n'est enregistré nulle part. **Sans lui, le fichier sur
   GitHub est illisible**, mais chaque appareil garde ses pages.
 - **Déconnecter cet appareil** (même fenêtre) efface la clé d'accès de l'appareil ; ses pages restent.
-- Chaque synchro qui change quelque chose crée un commit dans le dépôt de données.
+- Chaque synchro qui change quelque chose crée un commit dans le dépôt de données, avec le genre
+  d'appareil (PC, téléphone…) dans son message.
+- **Versions précédentes** (même fenêtre) : la liste de ces versions, des plus récentes aux plus
+  anciennes. En choisir une montre ce qui a disparu depuis (pages, cartes, liens), avec **Remettre**
+  à côté de chacun : l'élément revient à sa place d'alors, sur tous les appareils.
+  **Revenir entièrement à cette version…** redonne aux pages synchronisées leur état de ce
+  moment-là (après confirmation, avec « Annuler » ensuite) ; les pages non synchronisées ne changent
+  pas. Une version chiffrée avec un autre mot de passe de synchro ne peut pas être lue.
 - **Fond d'écran** : le dernier choisi, sur n'importe quel appareil, est repris par les autres.
   Une image choisie sur l'appareil est chiffrée et envoyée **une seule fois**, dans un fichier à
   part (`favoris-wallpaper-….json`, nommé d'après son contenu, au plus 10 Mo) ; l'ancienne image

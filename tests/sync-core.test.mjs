@@ -273,4 +273,47 @@ await gm.deleteWallpaper(imgId); // déjà supprimé : sans erreur
 assert.deepEqual([...files.keys()], ['favoris-sync.json']);
 console.log('ok - client GitHub : image envoyée une fois, lue au-delà d’1 Mo, refus signalé, ancienne image supprimée'); n++;
 
+// Historique : chaque écriture du fichier principal est un commit ; on liste les versions et on
+// relit le fichier tel qu'il était à l'une d'elles.
+const commits = []; // du plus ancien au plus récent : { sha, date, message, content }
+const histFetch = async (url, opts) => {
+  const u = new URL(url);
+  const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
+  if (u.pathname === '/repos/o/r/commits') {
+    assert.equal(u.searchParams.get('path'), 'favoris-sync.json');
+    const per = Number(u.searchParams.get('per_page'));
+    const pg = Number(u.searchParams.get('page'));
+    const list = [...commits].reverse().slice((pg - 1) * per, pg * per);
+    return reply(200, list.map((c) => ({ sha: c.sha, commit: { message: c.message, committer: { date: c.date } } })));
+  }
+  if (u.pathname === '/repos/o/r/contents/favoris-sync.json') {
+    if (opts.method === 'GET') {
+      const ref = u.searchParams.get('ref');
+      const c = ref ? commits.find((x) => x.sha === ref) : commits.at(-1);
+      return c ? reply(200, { sha: `blob-${c.sha}`, size: 10, content: c.content }) : reply(404, {});
+    }
+    const body = JSON.parse(opts.body);
+    const sha = `c${commits.length + 1}`;
+    commits.push({ sha, date: new Date(Date.UTC(2026, 11, 10 + commits.length, 9)).toISOString(), message: body.message, content: body.content });
+    return reply(200, { content: { sha: `blob-${sha}` } });
+  }
+  return reply(404, {});
+};
+const gh2 = githubClient({ token: 't', repo: 'o/r', api: 'https://fake', fetchImpl: histFetch });
+const v1 = clone(base);
+const v2 = clone(base); v2.pages[0].columns[0][0].links.splice(0, 1);
+const v3 = clone(v2); v3.pages[0].name = 'Perso 3';
+await gh2.write(await seal(key, kdf, v1), null);
+await gh2.write(await seal(key, kdf, v2), null, 'Favoris : synchronisation (téléphone)');
+await gh2.write(await seal(key, kdf, v3), null, 'Favoris : synchronisation (PC)');
+const hist = await gh2.history(1, 2);
+assert.deepEqual(hist.map((x) => [x.sha, x.message]), [['c3', 'Favoris : synchronisation (PC)'], ['c2', 'Favoris : synchronisation (téléphone)']]);
+assert.equal(hist[0].date, Date.UTC(2026, 11, 12, 9));
+assert.deepEqual((await gh2.history(2, 2)).map((x) => [x.sha, x.message]), [['c1', 'Favoris : synchronisation']]);
+assert.deepEqual(await gh2.history(3, 2), []);
+assert.deepEqual(await unseal(key, (await gh2.readAt('c1')).envelope), v1);
+assert.deepEqual(await unseal(key, (await gh2.readAt('c2')).envelope), v2);
+assert.equal(await gh2.readAt('inconnu'), null);
+console.log('ok - client GitHub : versions du fichier listées page par page, fichier relu à une version donnée'); n++;
+
 console.log(`\n${n} tests réussis`);

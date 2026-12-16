@@ -165,10 +165,10 @@ export function githubClient({ token, repo, api = 'https://api.github.com', fetc
       return file;
     },
     /** Écrit le fichier ; lève GitHubError 409 si quelqu'un l'a modifié depuis `sha`. */
-    async write(envelope, sha) {
+    async write(envelope, sha, message = 'Favoris : synchronisation') {
       try {
         const r = await request('PUT', filePath, {
-          message: 'Favoris : synchronisation',
+          message,
           content: btoa(JSON.stringify(envelope)),
           ...(sha ? { sha } : {}),
         });
@@ -178,6 +178,18 @@ export function githubClient({ token, repo, api = 'https://api.github.com', fetc
         throw err;
       }
     },
+    /** Les versions du fichier, des plus récentes aux plus anciennes, par pages de `perPage` :
+     * [{ sha, date, message }] (une version = un commit qui a modifié le fichier). */
+    async history(page = 1, perPage = 30) {
+      const list = await request('GET', `/repos/${repo}/commits?path=${encodeURIComponent(SYNC_FILE)}&per_page=${perPage}&page=${page}`);
+      return (Array.isArray(list) ? list : []).map((c) => ({
+        sha: c.sha,
+        date: Date.parse(c.commit?.committer?.date ?? c.commit?.author?.date ?? '') || 0,
+        message: c.commit?.message ?? '',
+      }));
+    },
+    /** Le fichier tel qu'il était à un commit : { sha, envelope }, ou null s'il n'existait pas. */
+    readAt: (ref) => getFile(`${filePath}?ref=${encodeURIComponent(ref)}`),
     /** Fichier d'image de fond : nommé d'après son contenu, il n'est jamais réécrit. */
     readWallpaper: (id) => getFile(contents(wallpaperFile(id))),
     /** Envoie l'image ; un fichier déjà présent sous ce nom contient la même image : rien à faire. */

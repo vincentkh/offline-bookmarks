@@ -112,8 +112,8 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   pour revenir à des colonnes égales. Si l'écran est trop étroit pour ces largeurs, les colonnes
   redeviennent égales et passent à la ligne ; changer le nombre de colonnes remet les largeurs à égalité.
 - **Fond d'écran** : menu ⋮ → **Fond d'écran…** : aucun, une couleur, ou une image (choisie sur
-  l'appareil, ou par son adresse web). Le réglage est propre à chaque appareil et ne fait pas partie
-  des sauvegardes ; l'image reste disponible hors ligne.
+  l'appareil, ou par son adresse web). Il ne fait pas partie des sauvegardes ; l'image reste
+  disponible hors ligne. Avec la synchro, il est le même sur tous les appareils (voir plus bas).
 - **Ajout rapide sur PC** : glisser une adresse depuis la barre du navigateur, ou un lien d'une
   page web, directement sur une carte.
 - **Ajout rapide sur Android** : une fois l'appli installée, **Partager → Favoris** depuis Chrome
@@ -170,7 +170,12 @@ puis cocher les pages à synchroniser. Une page peut aussi être cochée dans sa
   GitHub est illisible**, mais chaque appareil garde ses pages.
 - **Déconnecter cet appareil** (même fenêtre) efface la clé d'accès de l'appareil ; ses pages restent.
 - Chaque synchro qui change quelque chose crée un commit dans le dépôt de données.
-- Le fond d'écran n'est pas synchronisé.
+- **Fond d'écran** : le dernier choisi, sur n'importe quel appareil, est repris par les autres.
+  Une image choisie sur l'appareil est chiffrée et envoyée **une seule fois**, dans un fichier à
+  part (`favoris-wallpaper-….json`, nommé d'après son contenu, au plus 10 Mo) ; l'ancienne image
+  est retirée du dépôt quand on en change. Pour garder un fond propre à un appareil, décocher
+  **Fond d'écran** dans sa fenêtre Synchronisation : il ne l'envoie plus et ne reçoit plus celui
+  des autres.
 
 ## Icônes des sites
 

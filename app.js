@@ -3,7 +3,8 @@
  * Synchronisation facultative, page par page, chiffrée, via un dépôt GitHub privé (sync-core.js). */
 
 import {
-  canonical, cleanPage, githubClient, keyFromPassphrase, mergeDocs, newKdf, parseRepo, seal, unseal, WrongKeyError,
+  canonical, cleanPage, cleanWallpaper, contentId, githubClient, keyFromPassphrase, mergeDocs, newestWallpaper, newKdf,
+  parseRepo, seal, sealBytes, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
 const KEY = 'favoris:data';
@@ -1952,10 +1953,12 @@ new ResizeObserver(() => {
 }).observe(board);
 
 /* ---------- Fond d'écran ----------
- * Réglage propre à chaque appareil, hors des sauvegardes : aucun, une couleur, ou une image.
+ * Hors des sauvegardes : aucun, une couleur, ou une image. Avec la synchro, le dernier choix est
+ * repris par les autres appareils (sauf si l'un d'eux décoche « Fond d'écran »).
  * Une image de l'appareil est réduite puis rangée dans le cache du navigateur (localStorage est
- * trop petit) ; une image venant d'une adresse web est mise en cache par le service worker,
- * comme les icônes, pour rester visible hors ligne. */
+ * trop petit), avec son identifiant (empreinte de son contenu) ; une image venant d'une adresse web
+ * est mise en cache par le service worker, comme les icônes, pour rester visible hors ligne.
+ * wallpaper = { type, color | url | id, changedAt } ; changedAt départage les appareils. */
 
 const WALL_KEY = 'favoris:wallpaper';
 const WALL_CACHE = 'favoris-wallpaper';
@@ -1998,12 +2001,32 @@ async function applyWallpaper() {
   document.body.classList.toggle('has-wallpaper', !!(color || image));
 }
 
-function setWallpaper(next) {
-  wallpaper = next;
-  localStorage.setItem(WALL_KEY, JSON.stringify(next));
+/** Choix fait sur cet appareil (daté, et envoyé aux autres) ; `remote` : choix reçu par la synchro. */
+function setWallpaper(next, { remote = false } = {}) {
+  wallpaper = remote ? next : { ...next, changedAt: Date.now() };
+  localStorage.setItem(WALL_KEY, JSON.stringify(wallpaper));
+  if (!remote && syncMeta?.wallpaper !== false) localChanged();
   return applyWallpaper();
 }
 
+/** Range une image (JPEG) dans le cache, avec son identifiant. */
+async function putWallpaperImage(bytes, id) {
+  const cache = await wallCache();
+  await cache.put(WALL_FILE, new Response(new Blob([bytes], { type: 'image/jpeg' }), {
+    headers: { 'Content-Type': 'image/jpeg', 'X-Favoris-Id': id },
+  }));
+  forgetWallpaperFile();
+}
+
+/** L'image rangée sur cet appareil, { id, bytes }, ou null. */
+async function wallpaperImage() {
+  const res = await wallCache().then((c) => c.match(WALL_FILE)).catch(() => null);
+  if (!res) return null;
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return { bytes, id: res.headers.get('X-Favoris-Id') || await contentId(bytes) };
+}
+
+/** Réduit l'image choisie, la range dans le cache et rend son identifiant. */
 async function storeWallpaperFile(file) {
   const bitmap = await createImageBitmap(file).catch(() => { throw new Error('format d’image non reconnu'); });
   const scale = Math.min(1, WALL_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
@@ -2012,9 +2035,10 @@ async function storeWallpaperFile(file) {
   bitmap.close?.();
   const blob = await new Promise((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('image illisible'))), 'image/jpeg', 0.85));
-  const cache = await wallCache();
-  await cache.put(WALL_FILE, new Response(blob, { headers: { 'Content-Type': 'image/jpeg' } }));
-  forgetWallpaperFile();
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const id = await contentId(bytes);
+  await putWallpaperImage(bytes, id);
+  return id;
 }
 
 function wallpaperDialog() {
@@ -2038,9 +2062,9 @@ function wallpaperDialog() {
     pickBtn.disabled = true;
     pickBtn.textContent = 'Préparation de l’image…';
     try {
-      await storeWallpaperFile(file);
+      const id = await storeWallpaperFile(file);
       urlIn.value = '';
-      await setWallpaper({ type: 'file', at: Date.now() }); // la date prévient les autres onglets
+      await setWallpaper({ type: 'file', id });
       await showPreview();
     } catch (err) {
       toast(`Image impossible à utiliser : ${err.message}`);
@@ -2066,8 +2090,8 @@ function wallpaperDialog() {
   urlField.append(urlErr);
 
   const colorPart = h('div', { class: 'dlg-part', hidden: mode !== 'color' }, field('Couleur', colorIn));
-  const imagePart = h('div', { class: 'dlg-part', hidden: mode !== 'image' }, preview, pickBtn, fileIn, urlField,
-    h('p', { class: 'field-hint' }, 'L’image reste sur cet appareil : elle n’est pas incluse dans les sauvegardes.'));
+  const imagePart = h('div', { class: 'dlg-part', hidden: mode !== 'image' }, preview, pickBtn, fileIn, urlField);
+  const shared = syncReady() && syncMeta.wallpaper !== false;
 
   const choose = async (v) => {
     colorPart.hidden = v !== 'color';
@@ -2076,9 +2100,9 @@ function wallpaperDialog() {
     else if (v === 'color') await setWallpaper({ type: 'color', color: colorIn.value });
     else {
       // Reprend l'image déjà choisie, s'il y en a une.
-      const hasFile = await wallCache().then((c) => c.match(WALL_FILE)).then(Boolean).catch(() => false);
+      const image = urlIn.value ? null : await wallpaperImage().catch(() => null);
       if (urlIn.value) await setWallpaper({ type: 'url', url: urlIn.value });
-      else if (hasFile) await setWallpaper({ type: 'file', at: Date.now() });
+      else if (image) await setWallpaper({ type: 'file', id: image.id });
       await showPreview();
     }
   };
@@ -2091,6 +2115,9 @@ function wallpaperDialog() {
       field('Fond', segmented([['none', 'Aucun'], ['color', 'Couleur'], ['image', 'Image']], mode, choose)),
       colorPart,
       imagePart,
+      h('p', { class: 'field-hint' }, shared
+        ? 'Synchronisé : tes autres appareils prendront ce fond (réglable dans menu ⋮ → Synchronisation…). Il n’est pas inclus dans les sauvegardes.'
+        : 'Ce fond reste sur cet appareil ; il n’est pas inclus dans les sauvegardes.'),
     ],
     actions: [{ label: 'OK', kind: 'primary', submit: true }],
   });
@@ -2110,7 +2137,7 @@ const SYNC_INTERVAL = 5 * 60 * 1000;
 const GITHUB_API = (['localhost', '127.0.0.1'].includes(location.hostname) && localStorage.getItem('favoris:sync-api')) || 'https://api.github.com';
 
 const readJson = (k, fallback) => { try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; } };
-let syncMeta = readJson(SYNC_META_KEY, null); // { repo, kdf, detached, lastAt, error }
+let syncMeta = readJson(SYNC_META_KEY, null); // { repo, kdf, detached, lastAt, error, wallpaper, wallSent, wallFailed }
 let syncSecrets = null; // { token, key }, chargés depuis IndexedDB
 let syncBusy = null;
 let syncTimer = 0;
@@ -2172,12 +2199,84 @@ function setPageSync(page, on) {
 }
 
 /** Les pages synchronisées de cet appareil ; `adopt` : pages locales déjà présentes sur GitHub. */
-function localSyncDoc(adopt = new Set()) {
+function localSyncDoc(adopt = new Set(), wall = null) {
   const detached = syncMeta.detached ?? {};
-  return {
+  const doc = {
     pages: state.pages.filter((p) => p.sync || (adopt.has(p.id) && !(p.id in detached))).map(cleanPage),
     detached: { ...detached },
   };
+  if (wall) doc.wallpaper = wall;
+  return doc;
+}
+
+const WALL_SYNC_MAX = 10 * 1024 * 1024; // une image plus lourde reste sur l'appareil
+const wallTime = (w) => w?.changedAt ?? w?.at ?? 0;
+const sameWallpaper = (a, b) => JSON.stringify(cleanWallpaper(a)) === JSON.stringify(cleanWallpaper(b));
+
+/** Le fond d'écran de cet appareil, tel qu'il part dans la synchro ; null s'il n'y participe pas. */
+async function wallpaperForSync() {
+  if (syncMeta.wallpaper === false) return null;
+  if (wallpaper.type === 'file' && !wallpaper.id) {
+    // Image choisie avant la synchro du fond d'écran : on calcule son identifiant une fois.
+    const image = await wallpaperImage().catch(() => null);
+    if (!image) return null;
+    wallpaper = { ...wallpaper, id: image.id };
+    localStorage.setItem(WALL_KEY, JSON.stringify(wallpaper));
+  }
+  const w = cleanWallpaper({ ...wallpaper, changedAt: wallTime(wallpaper) });
+  return w && !(w.type === 'none' && !w.changedAt) ? w : null; // jamais choisi : rien à dire
+}
+
+/** Envoie l'image de cet appareil, ou reçoit le fond choisi ailleurs ; rend le document à écrire. */
+async function exchangeWallpaper(client, merged, mine, theirs) {
+  const w = merged.wallpaper;
+  if (!w || syncMeta.wallpaper === false) return merged;
+  if (mine && sameWallpaper(w, mine)) {
+    // Le fond de cet appareil l'emporte : son image doit être sur GitHub avant le document qui la cite.
+    const onGitHub = theirs?.type === 'file' && theirs.id === w.id;
+    if (w.type !== 'file' || onGitHub || syncMeta.wallSent === w.id) return merged;
+    let problem = syncMeta.wallFailed === w.id ? 'déjà refusé' : '';
+    if (!problem) {
+      const image = await wallpaperImage().catch(() => null);
+      if (!image || image.id !== w.id) problem = 'image introuvable sur cet appareil';
+      else if (image.bytes.length > WALL_SYNC_MAX) problem = 'image trop lourde (plus de 10 Mo)';
+      else {
+        try {
+          await client.writeWallpaper(w.id, await sealBytes(syncSecrets.key, syncMeta.kdf, image.bytes));
+          syncMeta.wallSent = w.id;
+          saveSyncMeta();
+          return merged;
+        } catch (err) {
+          if (err.status === 0) throw err; // réseau : toute la synchro réessaiera
+          problem = err.message;
+        }
+      }
+      syncMeta.wallFailed = w.id;
+      saveSyncMeta();
+      toast(`Fond d’écran non synchronisé : ${problem}`);
+    }
+    // Les autres appareils gardent le fond qu'ils ont.
+    const doc = { ...merged };
+    if (theirs) doc.wallpaper = theirs; else delete doc.wallpaper;
+    return doc;
+  }
+  // Un autre appareil a choisi plus récemment : on prend son fond.
+  if (wallTime(w) <= wallTime(wallpaper)) return merged;
+  if (w.type === 'file') {
+    const here = await wallpaperImage().catch(() => null);
+    if (here?.id !== w.id) {
+      const file = await client.readWallpaper(w.id);
+      if (!file) return merged; // pas encore envoyée : on réessaiera
+      const bytes = await unsealBytes(syncSecrets.key, file.envelope);
+      if (await contentId(bytes) !== w.id) return merged;
+      await putWallpaperImage(bytes, w.id);
+    }
+    syncMeta.wallSent = w.id; // elle est sur GitHub
+    saveSyncMeta();
+  }
+  if (w.type === 'url') navigator.serviceWorker?.controller?.postMessage({ type: 'cache-icon', url: w.url });
+  await setWallpaper({ ...w }, { remote: true });
+  return merged;
 }
 
 function applyMerged(merged) {
@@ -2215,26 +2314,36 @@ async function runSync(localOnly) {
   const client = githubClient({ token: syncSecrets.token, repo: syncMeta.repo, api: GITHUB_API });
   for (let attempt = 0; attempt < 4; attempt++) {
     const base = readJson(SYNC_BASE_KEY, null); // { sha, doc } : dernier état commun
-    if (localOnly && base && canonical(localSyncDoc()) === canonical(base.doc)) return false; // rien à envoyer
+    const myWall = await wallpaperForSync();
+    if (localOnly && base) {
+      const known = myWall ? base.doc : { ...base.doc, wallpaper: null }; // fond non synchronisé ici : ignoré
+      if (canonical(localSyncDoc(undefined, myWall)) === canonical(known)) return false; // rien à envoyer
+    }
     const remote = await client.read();
     if (remote && remote.envelope?.kdf?.salt !== syncMeta.kdf.salt) {
       throw new Error('le mot de passe de synchro a été changé depuis un autre appareil : reconnecte celui-ci');
     }
     const remoteDoc = remote ? await unseal(syncSecrets.key, remote.envelope) : null;
     if (userBusy()) { scheduleSync(4000); return false; } // une modification est en cours : plus tard
-    const local = localSyncDoc(new Set(remoteDoc?.pages.map((p) => p.id)));
+    const local = localSyncDoc(new Set(remoteDoc?.pages.map((p) => p.id)), myWall);
     let merged = local;
     if (remoteDoc && !(base && remote.sha === base.sha)) {
       merged = mergeDocs(base?.doc ?? null, local, remoteDoc, localChangedAt > (remoteDoc.updatedAt ?? 0));
+    } else if (remoteDoc) {
+      // Fichier inchangé depuis la dernière synchro : les pages locales font foi, le fond le plus récent aussi.
+      const wall = newestWallpaper(myWall, remoteDoc.wallpaper);
+      if (wall) merged = { ...local, wallpaper: wall };
     }
+    const pagesOf = (doc) => canonical({ pages: doc.pages, detached: doc.detached });
     if (syncMeta.firstPull && merged.pages.length) {
       // Appareil qui rejoint une synchro existante : ses pages d'exemple jamais modifiées s'effacent.
       state.pages = state.pages.filter((p) => p.sync || !isUntouchedExample(p));
       delete syncMeta.firstPull;
       applyMerged(merged);
-    } else if (canonical(merged) !== canonical(local)) {
+    } else if (pagesOf(merged) !== pagesOf(local)) {
       applyMerged(merged);
     }
+    merged = await exchangeWallpaper(client, merged, myWall, remoteDoc?.wallpaper ?? null);
     syncMeta.detached = merged.detached;
     saveSyncMeta();
     let sha = remote?.sha ?? null;
@@ -2246,6 +2355,9 @@ async function runSync(localOnly) {
         if (err.status === 409) continue; // modifié entre-temps par un autre appareil : on refusionne
         throw err;
       }
+      // L'image de l'ancien fond n'est plus citée : on la retire du dépôt (au mieux).
+      const old = cleanWallpaper(remoteDoc?.wallpaper);
+      if (old?.type === 'file' && old.id !== cleanWallpaper(merged.wallpaper)?.id) await client.deleteWallpaper(old.id).catch(() => {});
     }
     localStorage.setItem(SYNC_BASE_KEY, JSON.stringify({ sha, doc: merged }));
     return true;
@@ -2387,6 +2499,13 @@ function syncDialog() {
   };
   paint();
   refreshSyncDialog = paint;
+  const wallBox = h('input', { type: 'checkbox', checked: syncMeta.wallpaper !== false });
+  wallBox.addEventListener('change', () => {
+    syncMeta.wallpaper = wallBox.checked;
+    delete syncMeta.wallFailed;
+    saveSyncMeta();
+    if (wallBox.checked) scheduleSync(500);
+  });
   openDialog({
     title: 'Synchronisation',
     sheet: true,
@@ -2394,6 +2513,8 @@ function syncDialog() {
     body: [
       status,
       field('Pages synchronisées', list, 'Les pages non cochées restent uniquement sur cet appareil.'),
+      field('Fond d’écran', h('label', { class: 'check' }, wallBox, 'Le même sur mes appareils'),
+        'Le dernier fond choisi est repris partout. Une image de l’appareil est chiffrée et envoyée une seule fois. Décoche pour garder un fond propre à cet appareil.'),
       h('p', { class: 'field-hint' }, `Dépôt ${syncMeta.repo} · contenu chiffré avec ton mot de passe de synchro.`),
     ],
     actions: [

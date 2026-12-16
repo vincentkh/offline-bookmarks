@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import {
   mergeDocs, canonical, seal, unseal, newKdf, keyFromPassphrase, WrongKeyError, parseRepo, githubClient, GitHubError,
+  cleanWallpaper, newestWallpaper, sealBytes, unsealBytes, contentId, wallpaperFile,
 } from '../sync-core.js';
 
 const link = (id, url, title = id) => ({ id, url, title });
@@ -150,6 +151,31 @@ test('lien ajouté en haut d’un côté, autre lien supprimé de l’autre : ri
   }
 });
 
+test('fond d’écran : le plus récent l’emporte, d’un côté comme de l’autre', () => {
+  const local = { ...clone(base), wallpaper: { type: 'color', color: '#112233', changedAt: 5 } };
+  const remote = { ...clone(base), wallpaper: { type: 'file', id: 'a'.repeat(32), changedAt: 9 } };
+  assert.deepEqual(mergeDocs(base, local, remote, true).wallpaper, remote.wallpaper);
+  assert.deepEqual(mergeDocs(base, remote, local, false).wallpaper, remote.wallpaper);
+});
+
+test('fond d’écran absent d’un côté (ancienne version, ou appareil qui ne le synchronise pas) : rien d’effacé', () => {
+  const local = { ...clone(base), wallpaper: { type: 'url', url: 'https://img/x.jpg', changedAt: 3 } };
+  assert.deepEqual(mergeDocs(base, local, clone(base), false).wallpaper, local.wallpaper);
+  assert.deepEqual(mergeDocs(base, clone(base), local, true).wallpaper, local.wallpaper);
+  assert.equal('wallpaper' in mergeDocs(base, clone(base), clone(base), true), false);
+});
+
+test('fond d’écran : valeurs illisibles écartées, canonical en tient compte', () => {
+  assert.equal(cleanWallpaper({ type: 'color', color: 'red' }), null);
+  assert.equal(cleanWallpaper({ type: 'url', url: 'javascript:alert(1)' }), null);
+  assert.equal(cleanWallpaper({ type: 'file', id: '../x' }), null);
+  assert.deepEqual(cleanWallpaper({ type: 'none', changedAt: 7, extra: 1 }), { type: 'none', changedAt: 7 });
+  assert.deepEqual(newestWallpaper(null, { type: 'none', changedAt: 2 }), { type: 'none', changedAt: 2 });
+  const w = { ...clone(base), wallpaper: { type: 'none', changedAt: 2 } };
+  assert.notEqual(canonical(w), canonical(base));
+  assert.equal(canonical({ ...clone(base), wallpaper: null }), canonical(base));
+});
+
 test('canonical ignore l’ordre des clés de detached', () => {
   assert.equal(canonical({ pages: [], detached: { b: 1, a: 2 } }), canonical({ pages: [], detached: { a: 2, b: 1 } }));
 });
@@ -195,5 +221,56 @@ await assert.rejects(gh.write(env, 'ancien'), (e) => e instanceof GitHubError &&
 await assert.rejects(githubClient({ token: 'x', repo: 'o/r', api: 'https://fake', fetchImpl: fakeFetch }).read(), (e) => e.status === 401);
 await assert.rejects(githubClient({ token: 't', repo: 'o/absent', api: 'https://fake', fetchImpl: fakeFetch }).read(), (e) => e.status === 404);
 console.log('ok - client GitHub : fichier absent, écriture, lecture, conflit, clé refusée, dépôt absent'); n++;
+
+// Image du fond d'écran : chiffrement d'octets, identifiant, fichiers à part sur GitHub.
+const image = crypto.getRandomValues(new Uint8Array(65536));
+const picture = new Uint8Array(1_500_000); for (let i = 0; i < picture.length; i += 65536) picture.set(image.subarray(0, Math.min(65536, picture.length - i)), i);
+const imgEnv = await sealBytes(key, kdf, picture);
+assert.equal(imgEnv.kind, 'bytes');
+assert.deepEqual(await unsealBytes(key, imgEnv), picture);
+await assert.rejects(unsealBytes(await keyFromPassphrase('mauvais', kdf), imgEnv), WrongKeyError);
+const imgId = await contentId(picture);
+assert.match(imgId, /^[0-9a-f]{32}$/);
+assert.equal(await contentId(picture.slice()), imgId);
+assert.notEqual(await contentId(image), imgId);
+console.log('ok - image : chiffrement d’octets, mauvais mot de passe refusé, identifiant stable'); n++;
+
+// Faux GitHub à plusieurs fichiers : contenu inline jusqu'à 1 Mo, au-delà via l'API des blobs ;
+// PUT sans sha sur un fichier existant → 422 ; fichier de plus de 4 Mo refusé (422, non créé).
+const files = new Map();
+let nextSha = 100;
+const multiFetch = async (url, opts) => {
+  const path = new URL(url).pathname;
+  const reply = (status, body) => ({ ok: status < 300, status, json: async () => body });
+  if (path === '/repos/o/r') return reply(200, { private: true, permissions: { push: true } });
+  if (path === '/repos/o/r/contents/') return reply(200, [...files].map(([name, f]) => ({ name, sha: f.sha })));
+  const blob = path.match(/^\/repos\/o\/r\/git\/blobs\/(.+)$/);
+  if (blob) { const f = [...files.values()].find((x) => x.sha === blob[1]); return f ? reply(200, { content: f.content }) : reply(404, {}); }
+  const m = path.match(/^\/repos\/o\/r\/contents\/(.+)$/);
+  if (!m) return reply(404, {});
+  const name = decodeURIComponent(m[1]);
+  const f = files.get(name);
+  if (opts.method === 'GET') return f ? reply(200, { sha: f.sha, size: f.content.length, content: f.content.length > 1_000_000 ? '' : f.content }) : reply(404, {});
+  const body = JSON.parse(opts.body);
+  if (opts.method === 'DELETE') { if (!f || body.sha !== f.sha) return reply(409, {}); files.delete(name); return reply(200, {}); }
+  if (f && body.sha !== f.sha) return reply(422, { message: 'sha wasn’t supplied' });
+  if (body.content.length > 4_000_000) return reply(422, { message: 'too large' });
+  files.set(name, { sha: String(nextSha++), content: body.content });
+  return reply(201, { content: { sha: files.get(name).sha } });
+};
+const gm = githubClient({ token: 't', repo: 'o/r', api: 'https://fake', fetchImpl: multiFetch });
+assert.equal(await gm.readWallpaper(imgId), null);
+await gm.writeWallpaper(imgId, imgEnv);
+assert.ok(files.get(wallpaperFile(imgId)).content.length > 1_000_000, 'le test doit passer par l’API des blobs');
+assert.deepEqual(await unsealBytes(key, (await gm.readWallpaper(imgId)).envelope), picture);
+await gm.writeWallpaper(imgId, imgEnv); // déjà là : même image, pas d'erreur
+const huge = await sealBytes(key, kdf, new Uint8Array(3_500_000));
+await assert.rejects(gm.writeWallpaper('b'.repeat(32), huge), (e) => e.status === 422);
+await gm.write(env, null); // le fichier principal n'est pas touché par la suite
+await gm.deleteWallpaper(imgId);
+assert.equal(await gm.readWallpaper(imgId), null);
+await gm.deleteWallpaper(imgId); // déjà supprimé : sans erreur
+assert.deepEqual([...files.keys()], ['favoris-sync.json']);
+console.log('ok - client GitHub : image envoyée une fois, lue au-delà d’1 Mo, refus signalé, ancienne image supprimée'); n++;
 
 console.log(`\n${n} tests réussis`);

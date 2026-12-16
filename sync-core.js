@@ -1,11 +1,14 @@
 /* Favoris — cœur de la synchronisation : chiffrement, échanges avec GitHub, fusion.
  *
  * Les pages synchronisées sont rangées, chiffrées, dans un seul fichier d'un dépôt GitHub privé.
+ * Une image de fond d'écran choisie sur un appareil va, chiffrée elle aussi, dans un fichier à part
+ * nommé d'après son contenu (favoris-wallpaper-<id>.json) : elle n'est envoyée qu'une fois.
  * Le fichier ne contient qu'une enveloppe : paramètres de dérivation de clé, vecteur d'initialisation
  * et données chiffrées (AES-GCM, clé tirée du mot de passe de synchro par PBKDF2-SHA-256).
  * Rien ici ne touche à la page : ce module peut être testé seul (Node 20+ ou navigateur). */
 
 export const SYNC_FILE = 'favoris-sync.json';
+export const wallpaperFile = (id) => `favoris-wallpaper-${id}.json`;
 const KDF_ITERATIONS = 600000;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -51,14 +54,33 @@ export async function seal(key, kdf, payload) {
 
 /** Déchiffre une enveloppe ; lève WrongKeyError si le mot de passe ne correspond pas. */
 export async function unseal(key, envelope) {
+  return JSON.parse(dec.decode(await openEnvelope(key, envelope)));
+}
+
+/** Même enveloppe pour des octets bruts (l'image du fond d'écran), sans passer par du JSON. */
+export async function sealBytes(key, kdf, bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes));
+  return { app: 'favoris-sync', v: 1, kind: 'bytes', kdf, iv: toB64(iv), data: toB64(data) };
+}
+
+export async function unsealBytes(key, envelope) {
+  return new Uint8Array(await openEnvelope(key, envelope));
+}
+
+async function openEnvelope(key, envelope) {
   if (envelope?.app !== 'favoris-sync' || envelope.v !== 1) throw new Error('fichier de synchro d’un format inconnu');
-  let plain;
   try {
-    plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(envelope.iv) }, key, fromB64(envelope.data));
+    return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(envelope.iv) }, key, fromB64(envelope.data));
   } catch {
     throw new WrongKeyError();
   }
-  return JSON.parse(dec.decode(plain));
+}
+
+/** Identifiant d'une image : début de l'empreinte SHA-256 de son contenu (même image, même nom). */
+export async function contentId(bytes) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return [...digest.subarray(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 export class WrongKeyError extends Error {
@@ -108,7 +130,27 @@ export function githubClient({ token, repo, api = 'https://api.github.com', fetc
     if (!res.ok) throw new GitHubError(res.status, githubMessage(res.status));
     return json;
   };
-  const filePath = `/repos/${repo}/contents/${SYNC_FILE}`;
+  const contents = (name) => `/repos/${repo}/contents/${name}`;
+  const filePath = contents(SYNC_FILE);
+  /** null si le fichier n'existe pas, sinon { sha, envelope } (fichiers de plus d'1 Mo : via l'API des blobs). */
+  const getFile = async (path) => {
+    let file;
+    try {
+      file = await request('GET', path);
+    } catch (err) {
+      if (err.status === 404) return null;
+      throw err;
+    }
+    let content = file?.content ?? '';
+    if (!content && file?.size > 0) content = (await request('GET', `/repos/${repo}/git/blobs/${file.sha}`)).content;
+    return { sha: file.sha, envelope: JSON.parse(atob(content.replace(/\s+/g, ''))) };
+  };
+
+  /** L'entrée { name, sha } d'un fichier à la racine du dépôt, ou null. */
+  const listed = async (name) => {
+    const list = await request('GET', contents(''));
+    return (Array.isArray(list) ? list.find((f) => f.name === name) : null) ?? null;
+  };
 
   return {
     /** { private, canWrite } — 404 si le dépôt n'existe pas ou si la clé n'y a pas accès. */
@@ -118,19 +160,9 @@ export function githubClient({ token, repo, api = 'https://api.github.com', fetc
     },
     /** null si le fichier n'existe pas encore, sinon { sha, envelope }. */
     async read() {
-      let file;
-      try {
-        file = await request('GET', filePath);
-      } catch (err) {
-        if (err.status === 404) {
-          await this.checkRepo(); // distingue « pas de fichier » de « pas de dépôt »
-          return null;
-        }
-        throw err;
-      }
-      let content = file?.content ?? '';
-      if (!content && file?.size > 0) content = (await request('GET', `/repos/${repo}/git/blobs/${file.sha}`)).content;
-      return { sha: file.sha, envelope: JSON.parse(atob(content.replace(/\s+/g, ''))) };
+      const file = await getFile(filePath);
+      if (!file) await this.checkRepo(); // distingue « pas de fichier » de « pas de dépôt »
+      return file;
     },
     /** Écrit le fichier ; lève GitHubError 409 si quelqu'un l'a modifié depuis `sha`. */
     async write(envelope, sha) {
@@ -146,12 +178,50 @@ export function githubClient({ token, repo, api = 'https://api.github.com', fetc
         throw err;
       }
     },
+    /** Fichier d'image de fond : nommé d'après son contenu, il n'est jamais réécrit. */
+    readWallpaper: (id) => getFile(contents(wallpaperFile(id))),
+    /** Envoie l'image ; un fichier déjà présent sous ce nom contient la même image : rien à faire. */
+    async writeWallpaper(id, envelope) {
+      try {
+        await request('PUT', contents(wallpaperFile(id)), { message: 'Favoris : fond d’écran', content: btoa(JSON.stringify(envelope)) });
+      } catch (err) {
+        // 422 : GitHub refuse d'écraser un fichier existant sans son sha… ou refuse le fichier lui-même.
+        if ((err.status !== 422 && err.status !== 409) || !(await listed(wallpaperFile(id)))) throw err;
+      }
+    },
+    /** Supprime l'image d'un ancien fond d'écran (au mieux : une erreur est ignorée). */
+    async deleteWallpaper(id) {
+      const entry = await listed(wallpaperFile(id)).catch(() => null);
+      if (entry) await request('DELETE', contents(entry.name), { message: 'Favoris : ancien fond d’écran', sha: entry.sha }).catch(() => {});
+    },
   };
 }
 
 /* ---------- Documents synchronisés ----------
- * doc = { pages: [page…], detached: { pageId: horodatage } }
- * `detached` liste les pages retirées de la synchro : chaque appareil en garde sa copie locale. */
+ * doc = { pages: [page…], detached: { pageId: horodatage }, wallpaper? }
+ * `detached` liste les pages retirées de la synchro : chaque appareil en garde sa copie locale.
+ * `wallpaper` : le dernier fond d'écran choisi, { type: none | color | url | file, color | url | id,
+ * changedAt }. Absent = pas d'information (un appareil qui ne le synchronise pas, ou une version
+ * plus ancienne de l'appli) : il n'efface jamais celui des autres. */
+
+/** Fond d'écran validé et réduit à ses champs utiles ; null s'il est illisible. */
+export function cleanWallpaper(w) {
+  if (!w || typeof w !== 'object') return null;
+  const changedAt = Number.isFinite(w.changedAt) && w.changedAt > 0 ? w.changedAt : 0;
+  if (w.type === 'color' && typeof w.color === 'string' && /^#[0-9a-f]{6}$/i.test(w.color)) return { type: 'color', color: w.color, changedAt };
+  if (w.type === 'url' && typeof w.url === 'string' && /^https?:\/\//i.test(w.url)) return { type: 'url', url: w.url, changedAt };
+  if (w.type === 'file' && typeof w.id === 'string' && /^[0-9a-f]{32}$/.test(w.id)) return { type: 'file', id: w.id, changedAt };
+  if (w.type === 'none') return { type: 'none', changedAt };
+  return null;
+}
+
+/** Le plus récent des deux fonds d'écran (à égalité : le premier). */
+export function newestWallpaper(a, b) {
+  const x = cleanWallpaper(a);
+  const y = cleanWallpaper(b);
+  if (!x || !y) return x ?? y;
+  return y.changedAt > x.changedAt ? y : x;
+}
 
 export function cleanLink(l) {
   const link = { id: l.id, url: l.url, title: l.title ?? '' };
@@ -178,7 +248,7 @@ export function cleanPage(p) {
 export function canonical(doc) {
   if (!doc) return '';
   const detached = Object.entries(doc.detached ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return JSON.stringify({ pages: (doc.pages ?? []).map(cleanPage), detached });
+  return JSON.stringify({ pages: (doc.pages ?? []).map(cleanPage), detached, wallpaper: cleanWallpaper(doc.wallpaper) });
 }
 
 /* ---------- Fusion à trois versions ----------
@@ -282,5 +352,8 @@ export function mergeDocs(base, local, remote, preferLocal) {
   for (const c of C.values()) if (!P.has(c.page)) { const p = revive(c.page, fl.P, fr.P, fb.P); if (p) P.set(c.page, p); }
   for (const id of D.keys()) P.delete(id);
 
-  return { pages: rebuild(P, C, L), detached: Object.fromEntries([...D].map(([id, v]) => [id, v.at])) };
+  const merged = { pages: rebuild(P, C, L), detached: Object.fromEntries([...D].map(([id, v]) => [id, v.at])) };
+  const wallpaper = newestWallpaper(local?.wallpaper, remote?.wallpaper);
+  if (wallpaper) merged.wallpaper = wallpaper;
+  return merged;
 }

@@ -73,6 +73,10 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   téléphone) passe cette carte seule en mode édition : toucher un de ses liens ouvre sa fiche, son
   titre ouvre ses réglages, et « Ajouter un lien » apparaît. Re-toucher le crayon (ou Échap) pour
   terminer.
+- **Ouvrir tous les liens d'une carte** : bouton ⋯ de la carte → **Ouvrir les … liens** (au plus les
+  50 premiers ; les adresses de courriel sont ignorées). Les navigateurs n'ouvrent qu'un onglet par
+  clic tant que le site n'a pas le droit d'ouvrir des pop-ups : l'appli explique alors comment
+  l'autoriser, puis ouvre les liens restants.
 - **Réglages d'une carte** : bouton ⋯ de la carte → **Titre, taille et affichage…**. Les curseurs
   s'appliquent en direct ; « Appliquer ces réglages à toute la page » les recopie sur les autres cartes.
 - **Pages** : le `+` à côté des onglets en crée une (ou menu ⋮ → **Nouvelle page**) ;

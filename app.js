@@ -10,6 +10,7 @@ const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
 const WIDTH_LIMITS = [0.25, 4]; // largeur relative d'une colonne
+const MAX_OPEN = 50; // « Ouvrir tous les liens » d'une carte : au plus 50 onglets d'un coup
 const COL_MIN_PX = 150; // largeur minimale d'une colonne élargie ou rétrécie à la main
 const LONG_PRESS_MS = 280;
 const TOUCH_TOLERANCE = 10;
@@ -31,6 +32,7 @@ const I = {
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   upload: '<svg viewBox="0 0 24 24"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>',
   cloud: '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.1 9.6 4.2 4.2 0 0 0 7 18z"/></svg>',
+  external: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
   pencil: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19.5 8.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="M14.5 7.5l3 3"/></svg>',
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
 };
@@ -486,13 +488,54 @@ window.addEventListener('resize', closeMenu);
 window.addEventListener('scroll', closeMenu, { passive: true });
 
 function openCardMenu(anchor, card) {
+  const total = webUrls(card).length;
+  const openLabel = total === 1 ? 'Ouvrir le lien' : total > MAX_OPEN ? `Ouvrir les ${MAX_OPEN} premiers liens` : `Ouvrir les ${total} liens`;
   openMenu(anchor, [
+    total && { label: openLabel, icon: I.external, hint: total > MAX_OPEN ? `sur ${total}` : '', fn: () => openLinks(webUrls(card).slice(0, MAX_OPEN), total) },
     { label: 'Ajouter un lien', icon: I.plus, fn: () => linkDialog({ cardId: card.id }) },
     { label: 'Titre, taille et affichage…', icon: I.sliders, fn: () => cardSettings(card) },
     { label: card.collapsed ? 'Déplier' : 'Replier', icon: I.chevron, fn: () => toggleCollapse(card) },
     '-',
     { label: 'Supprimer la carte', icon: I.trash, danger: true, fn: () => deleteCard(card) },
   ]);
+}
+
+const webUrls = (card) => card.links.map((l) => l.url).filter((u) => /^https?:\/\//i.test(u));
+
+/** Ouvre des liens dans de nouveaux onglets, dans le même geste de l'utilisateur.
+ * Les navigateurs n'autorisent qu'un onglet par clic, sauf si le site a le droit d'ouvrir des pop-ups :
+ * on s'arrête au premier refus et on explique comment l'autoriser. */
+function openLinks(urls, total = urls.length) {
+  let opened = 0;
+  for (const url of urls) {
+    const tab = window.open(url, '_blank');
+    if (!tab) break;
+    tab.opener = null; // la page ouverte ne peut pas agir sur Favoris
+    opened++;
+  }
+  const rest = urls.slice(opened);
+  if (!rest.length) {
+    const capped = total > urls.length ? ` (limite de ${MAX_OPEN} sur ${total})` : '';
+    toast(`${plural(opened, 'lien')} ouvert${opened > 1 ? 's' : ''}${capped}`);
+    return true;
+  }
+  openDialog({
+    title: 'Le navigateur a bloqué les onglets',
+    body: [
+      h('p', null, `${opened} ouvert${opened > 1 ? 's' : ''} sur ${urls.length}. Ton navigateur n’accepte qu’un onglet par clic, sauf si tu autorises les fenêtres pop-up pour ce site :`),
+      h('ul', { class: 'help-list' },
+        h('li', null, 'Chrome, Edge : l’icône de fenêtre bloquée à droite de la barre d’adresse → « Toujours autoriser ».'),
+        h('li', null, 'Firefox : « Préférences » dans le bandeau jaune → « Autoriser les popups ».'),
+        h('li', null, 'Android : Paramètres de Chrome → Paramètres des sites → Pop-ups et redirections.')),
+      h('p', { class: 'field-hint' }, 'Puis reprends : les liens déjà ouverts ne seront pas rouverts.'),
+    ],
+    actions: [
+      { label: 'Fermer' },
+      // Tout ouvert : la fenêtre se ferme ; encore bloqué : une nouvelle explication la remplace.
+      { label: `Ouvrir les ${rest.length} restants`, kind: 'primary', fn: () => openLinks(rest, rest.length) },
+    ],
+  });
+  return false;
 }
 
 const THEME_LABEL = { auto: 'automatique', light: 'clair', dark: 'sombre' };

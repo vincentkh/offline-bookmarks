@@ -133,6 +133,23 @@ test('archivage : restauré d’un côté (nouvelle date), rien de l’autre', (
   assert.equal(mc.archived, undefined);
 });
 
+test('liens ajoutés en haut de la même carte des deux côtés : les deux gardés, en haut', () => {
+  const local = clone(base); local.pages[0].columns[0][0].links.unshift(link('L4', 'https://d', 'local'));
+  const remote = clone(base); remote.pages[0].columns[0][0].links.unshift(link('L5', 'https://e', 'remote'));
+  assert.deepEqual(titles(mergeDocs(base, local, remote, false)), ['Perso:C1[local,remote,L1,L2] | C2[L3]']);
+});
+
+test('lien ajouté en haut d’un côté, autre lien supprimé de l’autre : rien de perdu', () => {
+  const b = clone(base); b.pages[0].columns[0][0].links.push(link('L6', 'https://f'), link('L7', 'https://g'));
+  const local = clone(b); local.pages[0].columns[0][0].links.unshift(link('L0', 'https://z', 'nouveau'));
+  const remote = clone(b); remote.pages[0].columns[0][0].links.splice(1, 1); // L2
+  for (const preferLocal of [true, false]) {
+    const ids = mergeDocs(b, local, remote, preferLocal).pages[0].columns[0][0].links.map((l) => l.id);
+    assert.equal(ids[0], 'L0');
+    assert.deepEqual([...ids].sort(), ['L0', 'L1', 'L6', 'L7']);
+  }
+});
+
 test('canonical ignore l’ordre des clés de detached', () => {
   assert.equal(canonical({ pages: [], detached: { b: 1, a: 2 } }), canonical({ pages: [], detached: { a: 2, b: 1 } }));
 });

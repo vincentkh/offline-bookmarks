@@ -803,11 +803,11 @@ function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved }
             if (icon) link.icon = icon; else delete link.icon;
             if (found.card.id !== target.card.id) {
               found.card.links.splice(found.index, 1);
-              target.card.links.push(link);
+              target.card.links.unshift(link); // en haut de sa nouvelle carte
             }
           } else {
             saved = newLink(u, titleIn.value.trim(), icon);
-            target.card.links.push(saved);
+            target.card.links.unshift(saved); // les nouveaux liens arrivent en haut de la carte
           }
           target.card.collapsed = false;
           save();
@@ -1367,13 +1367,13 @@ function drop() {
     const page = findPage(d.overTab);
     if (d.kind === 'link') {
       const target = page.columns.flat()[0];
-      if (target && moveLink(d.id, target.id, Infinity)) toast_ = `Lien déplacé dans « ${target.title} » (page ${page.name})`;
+      if (target && moveLink(d.id, target.id, 0)) toast_ = `Lien déplacé dans « ${target.title} » (page ${page.name})`;
       else if (!target) toast_ = `La page ${page.name} n’a pas encore de carte`;
     } else if (moveCard(d.id, page, page.columns.indexOf(lightestColumn(page)), Infinity)) {
       toast_ = `Carte déplacée sur la page ${page.name}`;
     }
   } else if (d.kind === 'link') {
-    if (d.into) moveLink(d.id, d.into.dataset.id, Infinity);
+    if (d.into) moveLink(d.id, d.into.dataset.id, 0); // carte repliée : en haut, comme un nouveau lien
     else if (d.ph.isConnected) {
       const list = d.ph.parentNode;
       moveLink(d.id, list.closest('.card').dataset.id, countBefore(list, d.ph, 'link'));
@@ -1459,7 +1459,7 @@ document.addEventListener('drop', (e) => {
   const card = findCard(cardEl.dataset.id)?.card;
   if (!u || !card) { toast('Ce n’est pas une adresse de site.'); return; }
   const link = newLink(u, title);
-  card.links.push(link);
+  card.links.unshift(link);
   card.collapsed = false;
   save();
   render();
@@ -2522,7 +2522,7 @@ function restoreArchived(card, linkId) {
   const [link] = card.archived.splice(i, 1);
   delete link.archivedAt;
   link.addedAt = Date.now(); // sinon il repartirait aussitôt aux archives
-  card.links.push(link);
+  card.links.unshift(link); // en haut, comme un lien qu'on vient d'ajouter
   if (!card.archived.length) delete card.archived;
   save();
   render();

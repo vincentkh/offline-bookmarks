@@ -73,12 +73,14 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   ses réglages. Des boutons « Ajouter un lien » et « Nouvelle carte » apparaissent.
 - **Longues cartes** : au-delà de 30 liens, une carte n'affiche que les 30 premiers ;
   « Afficher les N autres liens », sous la liste, montre le reste, et « Afficher moins » la raccourcit
-  de nouveau. Au rechargement, la carte repart à 30. Un lien qu'on vient d'ajouter à la fin, ou de
-  lâcher après le 30e, est affiché quand même.
+  de nouveau. Au rechargement, la carte repart à 30. Un lien lâché après le 30e est affiché quand
+  même.
 - **Plier / déplier une carte** : un clic sur son titre (ou sur la flèche). En mode édition, le
   titre ouvre plutôt les réglages de la carte.
 - **Ajouter un lien à une carte** : le **+** dans l'en-tête de la carte ouvre « Ajouter un lien »
-  avec cette carte déjà choisie. Sur PC, les boutons + ✎ ⋯ d'une carte apparaissent au survol ;
+  avec cette carte déjà choisie. Un nouveau lien arrive **en haut** de la carte ; c'est aussi le
+  cas d'un lien envoyé vers une autre carte depuis sa fiche, lâché sur une carte repliée ou sur un
+  onglet, ou restauré depuis les archives. Sur PC, les boutons + ✎ ⋯ d'une carte apparaissent au survol ;
   sur téléphone, ils sont toujours visibles.
 - **Modifier une seule carte** : le crayon d'une carte (visible au survol sur PC, toujours sur
   téléphone) passe cette carte seule en mode édition : toucher un de ses liens ouvre sa fiche, son
@@ -87,7 +89,7 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
 - **Archivage automatique d'une carte** : bouton ⋯ de la carte → **Titre, taille et affichage…** →
   « Archiver les liens ajoutés depuis plus de N jours » (N au choix, de 1 à 3650). Les liens plus
   anciens quittent la carte et passent dans ses archives : bouton ⋯ → **Liens archivés (N)…** pour
-  les voir, les ouvrir, les **restaurer** (ils repartent alors de la date du jour) ou les supprimer.
+  les voir, les ouvrir, les **restaurer** (ils reviennent en haut de la carte, avec la date du jour) ou les supprimer.
   La recherche les retrouve aussi, avec la mention « (archives) ». Chaque lien garde sa date d'ajout ;
   à l'import d'un export start.me ou de navigateur, c'est la date d'origine (`ADD_DATE`) ; un lien
   sans date compte à partir du jour où l'archivage est activé. L'archivage se fait à l'ouverture de

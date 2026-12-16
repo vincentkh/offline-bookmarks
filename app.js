@@ -236,6 +236,12 @@ let editing = false;
 const editingCards = new Set(); // cartes passées seules en mode édition (crayon de la carte)
 const cardEditing = (cardId) => editing || editingCards.has(cardId);
 
+/* Une longue carte n'affiche que ses SHOW_LINKS premiers liens ; « Afficher les N autres liens »
+ * montre le reste, jusqu'au rechargement de la page (rien n'est enregistré). */
+const SHOW_LINKS = 30;
+const expandedCards = new Set();
+const shownLinks = (card) => (card.links.length > SHOW_LINKS && !expandedCards.has(card.id) ? card.links.slice(0, SHOW_LINKS) : card.links);
+
 const currentPage = () => state.pages.find((p) => p.id === state.activePage) ?? state.pages[0];
 const findPage = (id) => state.pages.find((p) => p.id === id);
 
@@ -259,7 +265,7 @@ function findLink(linkId) {
   return null;
 }
 
-const columnWeight = (col) => col.reduce((n, c) => n + 2 + (c.collapsed ? 0 : c.links.length), 0);
+const columnWeight = (col) => col.reduce((n, c) => n + 2 + (c.collapsed ? 0 : Math.min(c.links.length, SHOW_LINKS + 1)), 0);
 const lightestColumn = (page) => page.columns.reduce((a, b) => (columnWeight(b) < columnWeight(a) ? b : a));
 
 function setColumnCount(page, n) {
@@ -443,8 +449,35 @@ function renderCard(card) {
           html: I.pencil,
         }),
         h('button', { type: 'button', class: 'icon-btn card-menu', title: 'Options de la carte', 'aria-label': 'Options de la carte', html: I.dots }))),
-    card.collapsed ? null : h('div', { class: 'links ' + card.view }, card.links.map(renderLink)),
+    card.collapsed ? null : h('div', { class: 'links ' + card.view }, shownLinks(card).map(renderLink)),
+    card.collapsed ? null : moreButton(card),
     card.collapsed ? null : h('button', { type: 'button', class: 'add-link' }, h('span', { class: 'i', html: I.plus }), 'Ajouter un lien'));
+}
+
+/** « Afficher les N autres liens » / « Afficher moins », sous une carte de plus de SHOW_LINKS liens. */
+function moreButton(card) {
+  const hidden = card.links.length - SHOW_LINKS;
+  if (hidden <= 0) return null;
+  const open = expandedCards.has(card.id);
+  return h('button', { type: 'button', class: 'more-links' + (open ? ' open' : ''), 'aria-expanded': String(open) },
+    h('span', { class: 'i', html: I.chevron }),
+    open ? 'Afficher moins' : hidden === 1 ? 'Afficher 1 autre lien' : `Afficher les ${hidden} autres liens`);
+}
+
+function toggleMore(card) {
+  if (expandedCards.has(card.id)) expandedCards.delete(card.id);
+  else expandedCards.add(card.id);
+  renderBoard();
+  // Après « Afficher moins », la carte a raccourci : on garde son bouton à l'écran.
+  board.querySelector(`.card[data-id="${card.id}"] .more-links`)?.scrollIntoView({ block: 'nearest' });
+}
+
+/** Si un lien est caché au-delà des SHOW_LINKS premiers de sa carte, affiche toute la carte. */
+function reveal(linkId) {
+  const f = findLink(linkId);
+  if (!f || f.index < SHOW_LINKS || expandedCards.has(f.card.id)) return false;
+  expandedCards.add(f.card.id);
+  return true;
 }
 
 function renderLink(link) {
@@ -460,6 +493,7 @@ function renderLink(link) {
 }
 
 function flash(id) {
+  if (reveal(id)) renderBoard(); // un lien ajouté à la fin d'une longue carte : on l'affiche
   const el = board.querySelector(`[data-id="${id}"]`);
   if (!el) return;
   el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -1034,6 +1068,7 @@ board.addEventListener('click', (e) => {
   if (t.closest('.card-edit')) { toggleCardEdit(card); return; }
   if (t.closest('.card-add')) { linkDialog({ cardId: card.id }); return; }
   if (t.closest('.card-menu')) { openCardMenu(t.closest('.card-menu'), card); return; }
+  if (t.closest('.more-links')) { toggleMore(card); return; }
   if (t.closest('.add-link')) { linkDialog({ cardId: card.id }); return; }
   const linkEl = t.closest('.link');
   if (linkEl) {
@@ -1342,6 +1377,7 @@ function drop() {
     else if (d.ph.isConnected) {
       const list = d.ph.parentNode;
       moveLink(d.id, list.closest('.card').dataset.id, countBefore(list, d.ph, 'link'));
+      reveal(d.id); // lâché après le dernier lien affiché d'une longue carte : il reste visible
     }
   } else if (d.ph.isConnected) {
     const col = d.ph.parentNode;

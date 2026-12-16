@@ -290,6 +290,19 @@ body.editing .link:hover, .card-editing .link:hover { box-shadow: inset 0 0 0 1p
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
 }
 
+/* ---------- « Afficher les N autres liens » d'une longue carte ---------- */
+
+.more-links {
+  display: flex; align-items: center; gap: 6px; width: calc(100% - 12px); margin: -4px 6px 8px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--muted);
+  font: inherit; font-size: 13px; padding: 6px 8px; cursor: pointer; text-align: left;
+}
+.more-links:hover { background: var(--hover); color: var(--accent); }
+.more-links:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.more-links .i { display: inline-flex; }
+.more-links .i svg { width: 15px; height: 15px; transition: transform .15s; }
+.more-links.open .i svg { transform: rotate(180deg); }
+
 /* ---------- Boutons d’ajout (mode édition) ---------- */
 
 .add-link, .add-card {

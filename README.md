@@ -10,6 +10,10 @@ Aucune dépendance, aucun serveur à faire tourner : de simples fichiers statiqu
   En mode édition, on attrape un lien n'importe où.
   Sur téléphone : appui long, puis glisser. Lâcher un élément sur l'onglet d'une page l'y envoie
   (ou le survoler un instant pour ouvrir la page et le placer précisément).
+- **Renommer un lien sur place**, sans passer en mode édition : le crayon qui apparaît au survol
+  (PC), un appui long relâché sans bouger (téléphone) ou F2 sur un lien sélectionné au clavier.
+  Entrée ou un clic ailleurs enregistre, Échap annule, « ⋯ » ouvre la fiche complète du lien
+  (adresse, icône, carte). Un titre vidé reprend le nom du site.
 - **Réglages par carte** : taille des icônes, taille du texte, affichage en liste ou en grille.
 - **Partager → Favoris** sur Android pour ajouter un lien depuis n'importe quelle appli.
 - **Fond d'écran** : une couleur ou une image, comme sur start.me.

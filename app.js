@@ -7,7 +7,7 @@ import {
   parseRepo, seal, sealBytes, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
-const APP_VERSION = '18'; // le même que VERSION dans sw.js (vérifié par npm test)
+const APP_VERSION = '19'; // le même que VERSION dans sw.js (vérifié par npm test)
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
@@ -427,6 +427,14 @@ function renderBoard() {
   board.replaceChildren(...[empty, columns].filter(Boolean));
   fitColumns();
   if (drag) board.querySelector(`[data-id="${drag.id}"]`)?.classList.add('drag-source');
+  if (renaming) {
+    const input = board.querySelector('.rename-input');
+    if (!input) renaming = null;
+    else if (document.activeElement === document.body) {
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(input.value.length, input.value.length);
+    }
+  }
 }
 
 function renderCard(card) {
@@ -486,6 +494,7 @@ function reveal(linkId) {
 }
 
 function renderLink(link) {
+  if (renaming?.id === link.id) return renameRow(link);
   return h('a', {
     class: 'link',
     href: safeHref(link.url),
@@ -494,7 +503,66 @@ function renderLink(link) {
     draggable: 'false',
     'data-id': link.id,
     title: [link.title, link.url, addedLabel(link)].filter(Boolean).join('\n'),
-  }, iconFor(link), h('span', { class: 'label' }, displayTitle(link)));
+  }, iconFor(link), h('span', { class: 'label' }, displayTitle(link)),
+  h('span', { class: 'link-edit', title: 'Modifier le titre', 'aria-hidden': 'true', html: I.pencil }));
+}
+
+/* Modifier le titre d'un lien sans passer en mode édition : le crayon au survol (PC), un appui long
+ * relâché sans bouger (téléphone) ou F2 changent le titre en champ, dans la carte. Entrée ou un clic
+ * ailleurs enregistre, Échap annule ; « ⋯ » ouvre la fiche complète (adresse, icône, carte). */
+let renaming = null; // { id, value, input } : le lien dont le titre est en cours de modification
+
+function renameRow(link) {
+  const input = h('input', {
+    type: 'text', class: 'rename-input', value: renaming.value, placeholder: hostOf(link.url) || link.url,
+    'aria-label': 'Titre du lien', autocomplete: 'off', enterkeyhint: 'done',
+  });
+  renaming.input = input; // un nouveau rendu remplace le champ : l'ancien ne compte plus
+  input.addEventListener('input', () => { if (renaming?.input === input) renaming.value = input.value; });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); finishRename(true, true); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishRename(false, true); }
+  });
+  // Changer de fenêtre n'enregistre pas : le champ retrouve le focus au retour.
+  input.addEventListener('blur', () => { if (renaming?.input === input && document.hasFocus()) finishRename(true); });
+  const more = h('button', { type: 'button', class: 'icon-btn rename-more', title: 'Adresse, icône, carte…', 'aria-label': 'Modifier l’adresse, l’icône et la carte', html: I.dots });
+  more.addEventListener('mousedown', (e) => e.preventDefault()); // garde le focus dans le champ
+  more.addEventListener('click', () => {
+    const id = renaming?.id;
+    finishRename(true);
+    if (id) linkDialog({ linkId: id });
+  });
+  return h('div', { class: 'link-rename', 'data-id': link.id }, iconFor(link), input, more);
+}
+
+function startRename(id) {
+  if (renaming) finishRename(true);
+  const f = findLink(id);
+  const el = board.querySelector(`.link[data-id="${id}"]`);
+  if (!f || !el) return;
+  renaming = { id, value: displayTitle(f.link) };
+  const row = renderLink(f.link);
+  el.replaceWith(row);
+  const input = row.querySelector('input');
+  input.focus({ preventScroll: true });
+  input.select();
+}
+
+/** Termine la modification du titre : l'enregistre si `keep`, et remet le lien à sa place. */
+function finishRename(keep, refocus = false) {
+  const r = renaming;
+  if (!r) return;
+  renaming = null;
+  const f = findLink(r.id);
+  if (f && keep) {
+    const v = r.value.trim();
+    const next = !f.link.title && v === displayTitle(f.link) ? '' : v; // vide : le nom du site
+    if (next !== (f.link.title ?? '')) { f.link.title = next; save(); }
+  }
+  const row = board.querySelector('.link-rename');
+  const a = f ? renderLink(f.link) : null;
+  if (row) { if (a) row.replaceWith(a); else row.remove(); }
+  if (refocus && a?.isConnected) a.focus({ preventScroll: true });
 }
 
 /** Vrai si ce clic termine une sélection du titre du lien (appuyer, glisser, relâcher) : le lien ne
@@ -1145,6 +1213,7 @@ board.addEventListener('click', (e) => {
   if (t.closest('.card-menu')) { openCardMenu(t.closest('.card-menu'), card); return; }
   if (t.closest('.more-links')) { toggleMore(card); return; }
   if (t.closest('.add-link')) { linkDialog({ cardId: card.id }); return; }
+  if (t.closest('.link-edit')) { e.preventDefault(); startRename(t.closest('.link').dataset.id); return; }
   const linkEl = t.closest('.link');
   if (linkEl) {
     if (cardEditing(card.id)) { e.preventDefault(); linkDialog({ linkId: linkEl.dataset.id }); }
@@ -1214,7 +1283,7 @@ document.addEventListener('touchmove', blockTouchScroll, { passive: false });
 document.addEventListener('pointerdown', (e) => {
   if (drag || (e.pointerType === 'mouse' && e.button !== 0)) return;
   cancelPending();
-  if (e.target.closest('button, input, select, textarea, dialog, .menu')) return;
+  if (e.target.closest('button, input, select, textarea, dialog, .menu, .link-edit')) return;
   const linkEl = e.target.closest('#board .link');
   selecting = null;
   selfDrag = false;
@@ -1254,6 +1323,7 @@ window.addEventListener('pointermove', (e) => {
     return;
   }
   e.preventDefault();
+  if (Math.hypot(p.x - p.x0, p.y - p.y0) > TOUCH_TOLERANCE) drag.moved = true;
   moveGhost();
   updateTarget();
 }, { passive: false });
@@ -1292,6 +1362,7 @@ function startDrag() {
   pending = null;
   clearTimeout(p.timer);
   closeMenu();
+  finishRename(true); // un titre en cours de modification (téléphone : pas de clic qui l'aurait fermé)
   getSelection()?.removeAllRanges();
   const r = p.el.getBoundingClientRect();
   let ghost;
@@ -1451,6 +1522,8 @@ function countBefore(parent, node, cls) {
 
 function drop() {
   const d = drag;
+  // Téléphone : appui long sur un lien, relâché sans bouger → modifier son titre.
+  if (d.kind === 'link' && d.touch && !d.moved && !d.overTab) { endDrag(); startRename(d.id); return; }
   let toast_ = '';
   if (d.overTab) {
     // Lâché sur un onglet : à la fin de la page visée.
@@ -1657,6 +1730,7 @@ document.addEventListener('keydown', (e) => {
   if (dlg.open || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable]')) return;
   if (e.key === '/') { e.preventDefault(); topbar.classList.add('searching'); searchIn.focus(); }
   else if (e.key === 'e' || e.key === 'E') setEditing(!editing);
+  else if (e.key === 'F2' && e.target.closest?.('#board .link')) { e.preventDefault(); startRename(e.target.closest('.link').dataset.id); }
 });
 
 /* ---------- Export ---------- */

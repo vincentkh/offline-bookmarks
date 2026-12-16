@@ -72,9 +72,9 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   (adresse, titre, carte, icône personnalisée, date d'ajout, suppression) ; toucher le titre d'une carte ouvre
   ses réglages. Des boutons « Ajouter un lien » et « Nouvelle carte » apparaissent.
 - **Longues cartes** : au-delà de 30 liens, une carte n'affiche que les 30 premiers ;
-  « Afficher les N autres liens », sous la liste, montre le reste, et « Afficher moins » la raccourcit
-  de nouveau. Au rechargement, la carte repart à 30. Un lien lâché après le 30e est affiché quand
-  même.
+  « Afficher les N autres liens », sous la liste, montre le reste, et « Masquer les N derniers
+  liens », au même endroit, la raccourcit de nouveau. Plier puis déplier la carte, ou recharger
+  l'appli, la ramène aussi à 30. Un lien lâché après le 30e est affiché quand même.
 - **Plier / déplier une carte** : un clic sur son titre (ou sur la flèche). En mode édition, le
   titre ouvre plutôt les réglages de la carte.
 - **Ajouter un lien à une carte** : le **+** dans l'en-tête de la carte ouvre « Ajouter un lien »
@@ -122,8 +122,11 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   Si l'appli était installée avant cette fonction, Favoris peut mettre jusqu'à un jour à apparaître
   dans le menu Partager ; la désinstaller puis la réinstaller la fait apparaître tout de suite.
   Pas d'équivalent sur iPhone, Safari ne le permet pas aux applis web.
-- **Recherche** : la touche `/`, puis `↑` `↓` et `Entrée` pour ouvrir le lien choisi.
-- **Annuler** : après une suppression ou un import, le bouton « Annuler » de la notification.
+- **Recherche** : le champ au centre de la barre du haut (la loupe sur téléphone), ou la touche `/`,
+  puis `↑` `↓` et `Entrée` pour ouvrir le lien choisi.
+- **Rien n'est supprimé sans confirmation** : un lien, une carte, une page, un lien archivé, ou
+  toutes les pages lors d'un import « Tout remplacer ». Ensuite, le bouton « Annuler » de la
+  notification revient encore en arrière.
 
 ## Sauvegarde et passage PC ↔ téléphone
 
@@ -201,5 +204,8 @@ python3 -m http.server 8765
 
 puis ouvrir http://localhost:8765 (les données y sont séparées de celles de la version en ligne).
 
-Après une modification publiée, l'appli se met à jour en arrière-plan : la nouvelle version
-s'affiche au lancement suivant. Si vous modifiez `sw.js`, augmentez aussi sa constante `VERSION`.
+Après une modification publiée, l'appli se met à jour en arrière-plan, au chargement et au retour
+sur l'appli : une notification « Nouvelle version de Favoris prête — Recharger » s'affiche, et le
+menu ⋮ propose de recharger. Le numéro de version est en bas du menu ⋮. À chaque publication,
+augmenter `VERSION` dans `sw.js` et `APP_VERSION` dans `app.js` (`npm test` vérifie qu'ils sont
+égaux).

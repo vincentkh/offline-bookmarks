@@ -4,6 +4,6 @@
   "type": "module",
   "description": "Favoris : des cartes de liens, hors ligne, sans dépendance.",
   "scripts": {
-    "test": "node tests/sync-core.test.mjs"
+    "test": "node tests/sync-core.test.mjs && node tests/version.test.mjs"
   }
 }

@@ -93,14 +93,16 @@ button { font: inherit; color: inherit; }
   padding-top: env(safe-area-inset-top);
 }
 
+/* Onglets à gauche, recherche au centre, boutons à droite : les deux colonnes latérales ont la même
+ * largeur, donc la recherche reste au milieu de la barre. */
 .bar {
-  display: flex; align-items: center; gap: 8px;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px;
   max-width: var(--page-max); margin: 0 auto;
   padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
 }
 
 .tabs {
-  display: flex; gap: 4px; flex: 1; min-width: 0;
+  display: flex; gap: 4px; min-width: 0;
   overflow-x: auto; scrollbar-width: none;
 }
 .tabs::-webkit-scrollbar { display: none; }
@@ -117,11 +119,11 @@ button { font: inherit; color: inherit; }
 .tab-add { display: inline-grid; place-items: center; padding: 6px 8px; }
 .tab-add svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 
-.actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 
 .search { position: relative; display: flex; align-items: center; }
 .search input {
-  width: 230px; height: 34px;
+  width: clamp(200px, 30vw, 380px); height: 34px;
   padding: 0 10px 0 32px;
   border: 1px solid var(--border); border-radius: 9px;
   background: var(--card); color: var(--text);
@@ -133,7 +135,7 @@ button { font: inherit; color: inherit; }
 #searchBtn { display: none; }
 
 .results {
-  position: absolute; right: 0; top: calc(100% + 6px); z-index: 30;
+  position: absolute; left: 50%; transform: translateX(-50%); top: calc(100% + 6px); z-index: 30;
   width: min(440px, calc(100vw - 16px)); max-height: 65vh; overflow: auto;
   background: var(--card); border: 1px solid var(--border); border-radius: 12px;
   box-shadow: var(--shadow-lg); padding: 6px;
@@ -454,19 +456,21 @@ details > summary { cursor: pointer; color: var(--muted); font-size: 13px; margi
   padding: 10px 14px; border-radius: 12px;
   background: #22262e; color: #fff; box-shadow: var(--shadow-lg);
 }
+.menu-note { margin: 0; padding: 6px 12px 4px; font-size: 12px; color: var(--muted); }
 .toast-btn { border: 0; background: transparent; color: #93b2ff; font-weight: 650; cursor: pointer; padding: 2px 4px; }
 
 /* ---------- Téléphone ---------- */
 
 @media (max-width: 640px) {
-  .bar { gap: 4px; }
+  .bar { display: flex; gap: 4px; }
+  .tabs { flex: 1; }
   .search input, .search-icon { display: none; }
   #searchBtn { display: inline-grid; }
   .topbar.searching .tabs, .topbar.searching #searchBtn { display: none; }
-  .topbar.searching .actions, .topbar.searching .search { flex: 1; }
+  .topbar.searching .search { flex: 1; }
   .topbar.searching .search input { display: block; width: 100%; }
   .topbar.searching .search-icon { display: inline-grid; }
-  .results { position: fixed; left: 8px; right: 8px; top: calc(56px + env(safe-area-inset-top)); width: auto; }
+  .results { position: fixed; left: 8px; right: 8px; top: calc(56px + env(safe-area-inset-top)); width: auto; transform: none; }
 
   .board { padding-top: 12px; }
   .columns, .column { gap: 12px; }

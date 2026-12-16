@@ -7,6 +7,7 @@ import {
   parseRepo, seal, sealBytes, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
+const APP_VERSION = '16'; // le même que VERSION dans sw.js (vérifié par npm test)
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
@@ -455,21 +456,24 @@ function renderCard(card) {
     card.collapsed ? null : h('button', { type: 'button', class: 'add-link' }, h('span', { class: 'i', html: I.plus }), 'Ajouter un lien'));
 }
 
-/** « Afficher les N autres liens » / « Afficher moins », sous une carte de plus de SHOW_LINKS liens. */
+/** « Afficher les N autres liens » / « Masquer les N derniers liens », à la fin d'une carte de plus
+ * de SHOW_LINKS liens. */
 function moreButton(card) {
   const hidden = card.links.length - SHOW_LINKS;
   if (hidden <= 0) return null;
   const open = expandedCards.has(card.id);
+  const label = open
+    ? (hidden === 1 ? 'Masquer le dernier lien' : `Masquer les ${hidden} derniers liens`)
+    : (hidden === 1 ? 'Afficher 1 autre lien' : `Afficher les ${hidden} autres liens`);
   return h('button', { type: 'button', class: 'more-links' + (open ? ' open' : ''), 'aria-expanded': String(open) },
-    h('span', { class: 'i', html: I.chevron }),
-    open ? 'Afficher moins' : hidden === 1 ? 'Afficher 1 autre lien' : `Afficher les ${hidden} autres liens`);
+    h('span', { class: 'i', html: I.chevron }), label);
 }
 
 function toggleMore(card) {
   if (expandedCards.has(card.id)) expandedCards.delete(card.id);
   else expandedCards.add(card.id);
   renderBoard();
-  // Après « Afficher moins », la carte a raccourci : on garde son bouton à l'écran.
+  // Après « Masquer… », la carte a raccourci : on garde son bouton à l'écran.
   board.querySelector(`.card[data-id="${card.id}"] .more-links`)?.scrollIntoView({ block: 'nearest' });
 }
 
@@ -529,6 +533,8 @@ function openMenu(anchor, items) {
   menuEl = h('div', { class: 'menu', role: 'menu' }, items.filter(Boolean).map((it) =>
     it === '-'
       ? h('hr')
+      : it.note
+      ? h('p', { class: 'menu-note' }, it.note)
       : h('button', {
           type: 'button',
           role: 'menuitem',
@@ -565,7 +571,7 @@ function openCardMenu(anchor, card) {
       fn: () => archiveDialog(card),
     },
     '-',
-    { label: 'Supprimer la carte', icon: I.trash, danger: true, fn: () => deleteCard(card) },
+    { label: 'Supprimer la carte…', icon: I.trash, danger: true, fn: () => confirmDeleteCard(card) },
   ]);
 }
 
@@ -624,6 +630,9 @@ function openMainMenu(anchor) {
     { label: 'Exporter une sauvegarde', icon: I.download, hint: '.json', fn: exportJson },
     { label: 'Exporter pour un navigateur', icon: I.download, hint: '.html', fn: exportHtml },
     { label: 'Importer un fichier…', icon: I.upload, hint: 'json, start.me', fn: () => $('#fileInput').click() },
+    '-',
+    updateReady && { label: 'Nouvelle version prête : recharger', icon: I.download, fn: () => location.reload() },
+    { note: `Favoris, version ${APP_VERSION}` },
   ]);
 }
 
@@ -687,12 +696,44 @@ function openDialog({ title, body, actions = [], sheet = false, onClose, syncSaf
     e.preventDefault();
     if (submit?.fn?.() !== false) dlg.close();
   });
-  if (dlg.open) dlg.close();
+  if (dlg.open) {
+    // Une fenêtre en remplace une autre (ex. une confirmation) : la première se ferme pour de bon.
+    const previous = dlg.onclose;
+    dlg.onclose = null;
+    dlg.close();
+    previous?.();
+  }
   dlg.className = sheet ? 'sheet' : '';
   dlg.syncSafe = syncSafe; // sinon la synchro attend la fermeture pour ne pas écraser une saisie
   dlg.replaceChildren(form);
-  dlg.onclose = () => { dlg.onclose = null; onClose?.(); };
+  dlg.onclose = () => {
+    if (dlg.open) return; // « close » de la fenêtre remplacée, arrivé après l'ouverture de celle-ci
+    dlg.onclose = null;
+    onClose?.();
+  };
   dlg.showModal();
+}
+
+/** Fenêtre « Supprimer … ? » : rien n'est supprimé sans confirmation.
+ * Rend false pour que la fenêtre appelante ne se referme pas par-dessus. */
+function confirmDelete({ title, lines, label, onConfirm }) {
+  openDialog({
+    title,
+    body: [
+      ...lines.filter(Boolean).map((text) => h('p', null, text)),
+      h('p', { class: 'field-hint' }, 'Tu pourras encore annuler juste après, depuis la notification.'),
+    ],
+    actions: [
+      { label: 'Annuler' },
+      { label, kind: 'danger', fn: onConfirm },
+    ],
+  });
+  return false;
+}
+
+/** Phrase d'avertissement si l'élément est sur une page synchronisée. */
+function syncedNote(page, what) {
+  return page?.sync && syncReady() ? `${what} sur une page synchronisée : la suppression vaudra aussi sur tes autres appareils.` : '';
 }
 
 dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
@@ -780,7 +821,7 @@ function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved }
       link ? h('p', { class: 'dlg-meta' }, addedLabel(link)) : null,
     ],
     actions: [
-      link && { label: 'Supprimer', kind: 'danger', fn: () => deleteLink(link) },
+      link && { label: 'Supprimer…', kind: 'danger', fn: () => confirmDeleteLink(link) },
       { label: 'Annuler' },
       {
         label: link ? 'Enregistrer' : 'Ajouter',
@@ -904,7 +945,7 @@ function cardSettings(card) {
       archiveField,
     ],
     actions: [
-      { label: 'Supprimer la carte', kind: 'danger', fn: () => deleteCard(card) },
+      { label: 'Supprimer la carte…', kind: 'danger', fn: () => confirmDeleteCard(card) },
       { label: 'OK', kind: 'primary', submit: true },
     ],
     onClose: () => {
@@ -976,6 +1017,7 @@ function pageDialog(page) {
 
 function toggleCollapse(card) {
   card.collapsed = !card.collapsed;
+  expandedCards.delete(card.id); // pliée puis dépliée : la carte repart à ses SHOW_LINKS premiers liens
   save();
   render();
 }
@@ -994,6 +1036,33 @@ function deleteCard(card) {
   });
 }
 
+function confirmDeleteLink(link) {
+  const f = findLink(link.id);
+  if (!f) return false;
+  return confirmDelete({
+    title: `Supprimer le lien « ${displayTitle(link)} » ?`,
+    lines: [`Carte « ${f.card.title || 'Sans titre'} » : ${link.url}`, syncedNote(f.page, 'Il est')],
+    label: 'Supprimer le lien',
+    onConfirm: () => deleteLink(link),
+  });
+}
+
+function confirmDeleteCard(card) {
+  const f = findCard(card.id);
+  if (!f) return false;
+  const n = card.links.length;
+  const archived = card.archived?.length ?? 0;
+  const content = n || archived
+    ? `Elle contient ${plural(n, 'lien')}${archived ? `, plus ${archived} lien${archived > 1 ? 's' : ''} archivé${archived > 1 ? 's' : ''}` : ''}.`
+    : 'Elle est vide.';
+  return confirmDelete({
+    title: `Supprimer la carte « ${card.title || 'Sans titre'} » ?`,
+    lines: [content, syncedNote(f.page, 'Elle est')],
+    label: 'Supprimer la carte',
+    onConfirm: () => deleteCard(card),
+  });
+}
+
 function deletePage(page) {
   withUndo(`Page « ${page.name} » supprimée`, () => {
     state.pages = state.pages.filter((p) => p.id !== page.id);
@@ -1006,19 +1075,16 @@ function deletePage(page) {
 function confirmDeletePage(page) {
   const cards = page.columns.flat();
   const links = cards.reduce((n, c) => n + c.links.length, 0);
-  const body = [h('p', null, cards.length ? `Elle contient ${plural(cards.length, 'carte')} et ${plural(links, 'lien')}.` : 'Elle est vide.')];
-  if (page.sync && syncReady()) body.push(h('p', null, 'Elle est synchronisée : elle sera aussi supprimée de tes autres appareils.'));
-  if (state.pages.length === 1) body.push(h('p', null, 'C’est ta dernière page : une page vide la remplacera.'));
-  body.push(h('p', { class: 'field-hint' }, 'Tu pourras encore annuler juste après, depuis la notification.'));
-  openDialog({
+  return confirmDelete({
     title: `Supprimer la page « ${page.name} » ?`,
-    body,
-    actions: [
-      { label: 'Annuler' },
-      { label: 'Supprimer la page', kind: 'danger', fn: () => deletePage(page) },
+    lines: [
+      cards.length ? `Elle contient ${plural(cards.length, 'carte')} et ${plural(links, 'lien')}.` : 'Elle est vide.',
+      page.sync && syncReady() ? 'Elle est synchronisée : elle sera aussi supprimée de tes autres appareils.' : '',
+      state.pages.length === 1 ? 'C’est ta dernière page : une page vide la remplacera.' : '',
     ],
+    label: 'Supprimer la page',
+    onConfirm: () => deletePage(page),
   });
-  return false;
 }
 
 function movePage(page, dir) {
@@ -1665,8 +1731,20 @@ function importBackup(raw) {
     body: h('p', null, `Ce fichier contient ${summary(incoming.pages)}.`),
     actions: [
       { label: 'Annuler' },
-      { label: 'Ajouter à mes pages', fn: () => withUndo('Pages importées', () => addPages(incoming.pages)) },
-      { label: 'Tout remplacer', kind: 'primary', fn: () => withUndo('Données remplacées par la sauvegarde', () => { state = incoming; }) },
+      { label: 'Ajouter à mes pages', kind: 'primary', fn: () => withUndo('Pages importées', () => addPages(incoming.pages)) },
+      {
+        label: 'Tout remplacer…',
+        kind: 'danger',
+        fn: () => confirmDelete({
+          title: 'Remplacer toutes tes pages ?',
+          lines: [
+            `Tes pages actuelles (${summary(state.pages)}) seront supprimées et remplacées par celles du fichier.`,
+            state.pages.some((p) => p.sync) && syncReady() ? 'Tes pages synchronisées absentes du fichier seront aussi supprimées de tes autres appareils.' : '',
+          ],
+          label: 'Tout remplacer',
+          onConfirm: () => withUndo('Données remplacées par la sauvegarde', () => { state = incoming; }),
+        }),
+      },
     ],
   });
 }
@@ -2666,8 +2744,22 @@ function archiveDialog(card) {
       h('span', { class: 'archive-date', title: `Ajouté le ${shortDate(l.addedAt)}, archivé le ${shortDate(l.archivedAt)}` }, shortDate(l.addedAt)),
       h('button', { type: 'button', class: 'btn small', onclick: () => { restoreArchived(c, l.id); paint(); } }, 'Restaurer'),
       h('button', {
+        'data-archived': l.id,
         type: 'button', class: 'icon-btn', title: 'Supprimer définitivement', 'aria-label': `Supprimer définitivement « ${displayTitle(l)} »`, html: I.trash,
-        onclick: () => {
+        onclick: (e) => {
+          const btn = e.currentTarget;
+          if (btn.dataset.confirm !== '1') {
+            // Premier clic : la corbeille devient « Confirmer » ; rien n'est supprimé sans ce second clic.
+            paint();
+            const again = list.querySelector(`[data-archived="${l.id}"]`);
+            if (!again) return;
+            again.dataset.confirm = '1';
+            again.className = 'btn small danger';
+            again.textContent = 'Confirmer';
+            again.title = 'Supprimer définitivement ce lien';
+            again.focus();
+            return;
+          }
           const i = c.archived.findIndex((x) => x.id === l.id);
           removed = { card: c, links: c.archived.splice(i, 1), at: i };
           if (!c.archived.length) delete c.archived;
@@ -2739,13 +2831,27 @@ window.addEventListener('storage', (e) => {
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
 window.addEventListener('pagehide', flushSave);
 
+/* Mise à jour : le navigateur ne cherche une nouvelle version qu'au chargement de la page ; une appli
+ * installée qu'on rouvre depuis l'arrière-plan ne se recharge pas. On vérifie donc aussi au retour
+ * sur l'appli, et on propose de recharger dès que la nouvelle version est prête (notification, puis
+ * entrée du menu ⋮, où le numéro de version est affiché). */
+let updateReady = false;
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname))) {
   let hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadController) toast('Nouvelle version installée', { label: 'Recharger', fn: () => location.reload() });
+    if (hadController) {
+      updateReady = true;
+      toast('Nouvelle version de Favoris prête', { label: 'Recharger', fn: () => location.reload() });
+    }
     hadController = true;
   });
   navigator.serviceWorker.register('./sw.js').catch((err) => console.warn('Favoris : service worker non installé', err));
+  let lastCheck = Date.now();
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || Date.now() - lastCheck < 15 * 60 * 1000) return;
+    lastCheck = Date.now();
+    navigator.serviceWorker.getRegistration().then((r) => r?.update()).catch(() => {});
+  });
 }
 
 /* ---------- Partage depuis une autre appli (share_target du manifeste, Android) ----------

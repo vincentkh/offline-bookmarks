@@ -31,6 +31,7 @@ const I = {
   theme: '<svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
   download: '<svg viewBox="0 0 24 24"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   upload: '<svg viewBox="0 0 24 24"><path d="M12 20V9M7 14l5-5 5 5M5 4h14"/></svg>',
+  globe: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
   cloud: '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .6-7.96A6 6 0 0 0 6.1 9.6 4.2 4.2 0 0 0 7 18z"/></svg>',
   external: '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>',
   pencil: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19.5 8.5a2.12 2.12 0 0 0-3-3L5 17v3z"/><path d="M14.5 7.5l3 3"/></svg>',
@@ -175,7 +176,9 @@ function normalize(raw) {
   }
   const theme = ['auto', 'light', 'dark'].includes(raw.settings?.theme) ? raw.settings.theme : 'auto';
   const activePage = pages.some((p) => p.id === raw.activePage) ? raw.activePage : pages[0].id;
-  return { app: 'favoris', version: 1, settings: { theme }, activePage, pages };
+  const settings = { theme };
+  if (raw.settings?.iconService === true) settings.iconService = true;
+  return { app: 'favoris', version: 1, settings, activePage, pages };
 }
 
 function load() {
@@ -289,18 +292,33 @@ function rememberIcon(host, src) {
   }, 500);
 }
 
+/* Icônes manquantes via DuckDuckGo (réglage facultatif) : le service ne reçoit que le nom de
+ * domaine, jamais l'adresse complète, et jamais celui d'une adresse interne. Pour un site qu'il ne
+ * connaît pas, il renvoie une image grise de 48 × 48 px (avec un statut 404 que la page ne peut pas
+ * lire) : à cette taille, on la traite comme une absence d'icône. */
+const DDG_ICONS = 'https://icons.duckduckgo.com/ip3/';
+const ddgIcon = (hostname) => `${DDG_ICONS}${hostname}.ico`;
+const isDdgIcon = (src) => src.startsWith(DDG_ICONS);
+const iconMisses = new Set(); // adresses d'icônes en échec depuis l'ouverture de l'appli
+
+function isPublicHost(hostname) {
+  if (!hostname.includes('.') || /^[\d.]+$/.test(hostname) || hostname.includes(':')) return false;
+  return !/\.(local|localhost|localdomain|internal|intranet|lan|corp|home|home\.arpa|test|example|invalid)$/i.test(hostname);
+}
+
 function iconCandidates(link) {
   const list = [];
-  if (link.icon) list.push(link.icon);
+  const add = (src) => { if (src && !list.includes(src) && !iconMisses.has(src)) list.push(src); };
+  if (link.icon) add(link.icon);
   let u;
   try { u = new URL(link.url); } catch { return list; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return list;
+  const useDdg = state.settings.iconService && isPublicHost(u.hostname);
   const known = iconMap[u.host];
-  if (known && !list.includes(known)) list.push(known);
-  for (const path of ['/apple-touch-icon.png', '/favicon.ico']) {
-    const src = u.origin + path;
-    if (!list.includes(src)) list.push(src);
-  }
+  if (known && (useDdg || !isDdgIcon(known))) add(known);
+  add(`${u.origin}/apple-touch-icon.png`);
+  add(`${u.origin}/favicon.ico`);
+  if (useDdg) add(ddgIcon(u.hostname));
   return list;
 }
 
@@ -321,6 +339,7 @@ function iconFor(link) {
   const img = h('img', { class: 'ico', alt: '', draggable: 'false', decoding: 'async', referrerpolicy: 'no-referrer' });
   let i = 0;
   const next = () => {
+    iconMisses.add(candidates[i]);
     i += 1;
     if (i < candidates.length) img.src = candidates[i];
     else img.replaceWith(letterIcon(link));
@@ -328,6 +347,7 @@ function iconFor(link) {
   img.addEventListener('error', next);
   img.addEventListener('load', () => {
     if (img.naturalWidth < 2) { next(); return; }
+    if (isDdgIcon(candidates[i]) && img.naturalWidth === 48 && img.naturalHeight === 48) { next(); return; } // « inconnu » de DuckDuckGo
     const src = candidates[i];
     if (host && src !== link.icon) rememberIcon(host, src);
     const worker = navigator.serviceWorker?.controller;
@@ -551,12 +571,41 @@ function openMainMenu(anchor) {
     '-',
     { label: `Thème ${THEME_LABEL[state.settings.theme]}`, icon: I.theme, hint: 'changer', fn: cycleTheme },
     { label: 'Fond d’écran…', icon: I.image, fn: wallpaperDialog },
+    { label: 'Icônes manquantes…', icon: I.globe, hint: state.settings.iconService ? 'DuckDuckGo' : 'sites seuls', fn: iconServiceDialog },
     { label: 'Synchronisation…', icon: I.cloud, hint: syncHint(), fn: syncDialog },
     '-',
     { label: 'Exporter une sauvegarde', icon: I.download, hint: '.json', fn: exportJson },
     { label: 'Exporter pour un navigateur', icon: I.download, hint: '.html', fn: exportHtml },
     { label: 'Importer un fichier…', icon: I.upload, hint: 'json, start.me', fn: () => $('#fileInput').click() },
   ]);
+}
+
+function iconServiceDialog() {
+  const on = !!state.settings.iconService;
+  openDialog({
+    title: 'Icônes manquantes',
+    body: [
+      h('p', null, 'Quand un site ne donne pas son icône (page de connexion, icône rangée ailleurs…), l’appli peut la demander au service d’icônes de DuckDuckGo.'),
+      h('p', null, 'DuckDuckGo voit alors le nom de domaine de ces liens (par exemple cloud.mongodb.com), jamais l’adresse complète. Les adresses internes (sans point, adresses IP, .local, .lan…) ne lui sont jamais envoyées.'),
+      h('p', { class: 'field-hint' }, 'Réglage de cet appareil. Les icônes trouvées restent sur l’appareil et s’affichent aussi hors ligne.'),
+      h('p', null, h('strong', null, on ? 'Actuellement : activé.' : 'Actuellement : désactivé (icônes demandées aux sites seulement).')),
+    ],
+    actions: [
+      { label: 'Annuler' },
+      {
+        label: on ? 'Désactiver' : 'Activer',
+        kind: 'primary',
+        fn: () => {
+          if (on) delete state.settings.iconService;
+          else state.settings.iconService = true;
+          iconMisses.clear(); // nouvel essai pour les liens sans icône
+          save();
+          render();
+          toast(on ? 'Icônes : sites seulement' : 'Icônes manquantes : recherche via DuckDuckGo');
+        },
+      },
+    ],
+  });
 }
 
 function cycleTheme() {

@@ -157,10 +157,17 @@ puis cocher les pages à synchroniser. Une page peut aussi être cochée dans sa
 
 ## Icônes des sites
 
-L'icône de chaque site est demandée directement au site (`/apple-touch-icon.png`, puis
-`/favicon.ico`), sans service tiers qui verrait passer vos adresses. Une fois affichée, elle est
-gardée pour le hors ligne. Si un site n'en fournit pas, une pastille avec son initiale la remplace ;
-on peut aussi indiquer l'adresse d'une image dans la fiche du lien (« Icône personnalisée »).
+L'icône de chaque site est d'abord demandée directement au site (`/apple-touch-icon.png`, puis
+`/favicon.ico`), sans service tiers. Une fois affichée, elle est gardée pour le hors ligne. Si un
+site n'en fournit pas, une pastille avec son initiale la remplace ; on peut aussi indiquer
+l'adresse d'une image dans la fiche du lien (« Icône personnalisée »).
+
+Beaucoup de sites ne donnent pas leur icône à ces adresses (page de connexion, icône rangée
+ailleurs). Menu ⋮ → **Icônes manquantes…** → **Activer** demande alors les icônes manquantes au
+service d'icônes de **DuckDuckGo**, qui les trouve pour la plupart des sites publics. DuckDuckGo
+voit le nom de domaine de ces liens (jamais l'adresse complète) ; les adresses internes (sans point,
+adresses IP, `.local`, `.lan`, `.corp`…) ne lui sont jamais envoyées. Réglage propre à chaque appareil,
+désactivé par défaut.
 
 ## Modifier l'appli
 

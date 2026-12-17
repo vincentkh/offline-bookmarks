@@ -258,6 +258,11 @@ carte d'événements → **Rappels…**.
   des notifications vides à ces appareils. `favoris-rappels.mjs` est le script de la tâche, écrit
   et tenu à jour par l'appli. **Désactiver ici** retire l'appareil de ce fichier.
 
+  **Si rien ne s'affiche** : **Essayer** dit si Chrome a bien créé la notification (si oui, c'est le
+  système qui ne la montre pas : regarder sa liste de notifications et ses réglages), et le bas de
+  la fenêtre indique la version du service worker de l'appareil et son dernier réveil par la tâche
+  GitHub (« jamais » : les envois n'arrivent pas jusqu'à l'appareil).
+
 Une version plus ancienne de Favoris (19 ou avant), encore ouverte sur un appareil pendant la mise
 à jour, ne montre pas les cartes d'événements mais ne peut pas effacer leurs événements de la synchro.
 Sur iPhone, Safari n'affiche les notifications que pour une appli installée sur l'écran d'accueil.

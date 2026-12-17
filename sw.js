@@ -4,7 +4,7 @@
  * Rappels des événements : montrés à la demande de l'appli, ou quand le dépôt de synchro envoie une
  * notification vide (« push ») le matin d'un rappel, appli fermée. */
 
-const VERSION = '20';
+const VERSION = '21';
 const SHELL = `favoris-shell-${VERSION}`;
 const ICONS = 'favoris-icons';
 const FILES = [
@@ -75,6 +75,7 @@ async function fromShell(event, req) {
 self.addEventListener('message', (event) => {
   const { type, url } = event.data || {};
   if (type === 'remind') { event.waitUntil(remind(false)); return; }
+  if (type === 'version') { event.ports[0]?.postMessage({ version: VERSION }); return; }
   if (type === 'test-notification') {
     event.waitUntil(self.registration.showNotification('Favoris', { body: 'Les notifications s’affichent bien sur cet appareil.', tag: 'favoris-essai', icon: ICON }));
     return;
@@ -175,8 +176,11 @@ async function remind(all) {
   await kv('readwrite', (s) => s.put(seen, 'notified')).catch(() => {});
 }
 
+// Chaque réveil est noté, avec son erreur éventuelle : l'appli l'affiche dans Rappels…, pour savoir
+// si les envois de la tâche GitHub arrivent bien jusqu'ici.
 self.addEventListener('push', (event) => {
-  event.waitUntil(remind(true));
+  const note = (error) => kv('readwrite', (s) => s.put({ at: Date.now(), ...(error ? { error } : {}) }, 'lastPush')).catch(() => {});
+  event.waitUntil(note().then(() => remind(true)).catch((err) => note(String(err?.message || err))));
 });
 
 self.addEventListener('notificationclick', (event) => {

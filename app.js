@@ -7,7 +7,7 @@ import {
   parseRepo, seal, sealBytes, toB64, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
-const APP_VERSION = '20'; // le même que VERSION dans sw.js (vérifié par npm test)
+const APP_VERSION = '21'; // le même que VERSION dans sw.js (vérifié par npm test)
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
@@ -4056,9 +4056,36 @@ async function refreshPushSubscription() {
   if (sub.endpoint !== p.endpoint) { p.endpoint = sub.endpoint; saveSyncMeta(); scheduleSync(1000); }
 }
 
+/** La version du service worker actif ; '?' s'il ne répond pas (version 20 ou avant). */
+async function swVersion(reg) {
+  const sw = reg?.active;
+  if (!sw) return '';
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = setTimeout(() => resolve('?'), 1500);
+    channel.port1.onmessage = (e) => { clearTimeout(timer); resolve(String(e.data?.version ?? '?')); };
+    sw.postMessage({ type: 'version' }, [channel.port2]);
+  });
+}
+
+/** Montre une notification d'essai et dit ce qu'il en est advenu. */
+async function testNotification() {
+  const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
+  const body = 'Les notifications s’affichent bien sur cet appareil.';
+  if (!reg) { new Notification('Favoris', { body }); return 'Notification demandée (sans service worker).'; }
+  const tag = `favoris-essai-${Date.now()}`;
+  await reg.showNotification('Favoris', { body, tag, icon: 'icons/icon-192.png' });
+  const listed = (await reg.getNotifications({ tag }).catch(() => [])).length > 0;
+  return listed
+    ? `Chrome a bien créé la notification (${clock(Date.now())}). Si tu ne la vois pas, regarde la liste des notifications du système (Ubuntu : clic sur l’horloge) : sinon, c’est le système qui ne l’affiche pas.`
+    : 'Notification demandée, mais Chrome ne la garde pas : il l’a écartée (réglages de notifications de Chrome pour ce site).';
+}
+
 function remindersDialog() {
   const here = h('div', { class: 'dlg-part' });
   const away = h('div', { class: 'dlg-part' });
+  const diag = h('p', { class: 'field-hint' });
+  let tried = '';
   let busy = false;
   let workflow = null; // null : pas encore vérifié ; true / false
   let devices = null;
@@ -4095,15 +4122,14 @@ function remindersDialog() {
       perm === 'unsupported' ? h('p', { class: 'field-hint' }, 'Ce navigateur n’affiche pas de notifications : les rappels apparaissent dans Favoris, à l’ouverture.')
       : perm === 'granted' ? h('div', { class: 'row' },
           h('p', { class: 'ok-line' }, '✓ Notifications autorisées sur cet appareil.'),
-          button('Essayer', async () => {
-            const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
-            if (reg?.active) reg.active.postMessage({ type: 'test-notification' });
-            else new Notification('Favoris', { body: 'Les notifications s’affichent bien sur cet appareil.' });
-          }))
+          button('Essayer', () => act(async () => {
+            try { tried = await testNotification(); } catch (err) { tried = `Échec de l’essai : ${err.message}`; }
+          })))
       : perm === 'denied' ? h('p', { class: 'field-error' }, 'Notifications refusées pour ce site. Pour les autoriser : l’icône à gauche de l’adresse → Notifications (PC), ou Paramètres du site dans Chrome (Android).')
       : h('div', { class: 'dlg-part' },
           h('p', { class: 'field-hint' }, 'Sans notifications, les rappels s’affichent en bas de l’écran quand tu ouvres Favoris.'),
-          button('Autoriser les notifications', () => act(() => Notification.requestPermission()), 'primary')));
+          button('Autoriser les notifications', () => act(() => Notification.requestPermission()), 'primary')),
+      ...(tried ? [h('p', { class: 'dlg-note' }, tried)] : []));
 
     // Appli fermée : la tâche planifiée du dépôt de synchro.
     const parts = [h('h4', { class: 'dlg-sub' }, 'Même quand Favoris est fermé')];
@@ -4134,7 +4160,18 @@ function remindersDialog() {
           h('p', { class: 'field-hint' }, 'Sur la page GitHub : bouton « Commit changes… ». Ou à la main : Add file → Create new file, ce nom de fichier, puis colle le contenu.'));
       }
     }
+    parts.push(diag);
     away.replaceChildren(...parts);
+  };
+  // Diagnostic : version du service worker et dernier réveil par la tâche GitHub.
+  const loadDiag = async () => {
+    const reg = await navigator.serviceWorker?.getRegistration().catch(() => null);
+    const [version, last] = await Promise.all([swVersion(reg), idb('readonly', (s) => s.get('lastPush')).catch(() => null)]);
+    const sw = !reg ? 'aucun service worker'
+      : version === APP_VERSION ? `service worker à jour (version ${version})`
+      : `ancien service worker${version && version !== '?' ? ` (version ${version})` : ''} : recharge l’appli (Ctrl+Maj+R)`;
+    const woke = last?.at ? `dernier réveil par GitHub le ${versionLabel(last.at)}${last.error ? ` (erreur : ${last.error})` : ''}` : 'jamais réveillé par GitHub';
+    diag.textContent = `Cet appareil : ${sw} ; ${woke}.`;
   };
 
   openDialog({
@@ -4149,6 +4186,7 @@ function remindersDialog() {
     actions: [{ label: 'Fermer', kind: 'primary', submit: true }],
   });
   paint();
+  loadDiag();
   if (syncReady() && pushSupported()) check();
 }
 

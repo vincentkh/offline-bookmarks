@@ -162,6 +162,11 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   ticket, comme un titre de session, quand on lui dit que c'est pour le backlog (voir les consignes
   ci-dessus). `carte` (facultatif) choisit une autre carte de liens ; si la carte n'existe pas encore,
   elle est créée sur la page affichée au moment d'**Ajouter**. Un ticket déjà enregistré est signalé.
+- **Liens d'ajout ouverts depuis une autre appli** (l'appli Claude…) : ils s'ouvrent dans un nouvel
+  onglet du navigateur, pas dans Favoris installé (le système les confie au navigateur). Après
+  **Ajouter** ou **Annuler**, cet onglet affiche « Ajouté dans Favoris ✓ » puis se ferme tout seul :
+  la fenêtre Favoris déjà ouverte a les mêmes données et montre déjà l'ajout. Si le navigateur
+  refuse de fermer l'onglet, il reste ouvert avec le message. Rien de tel dans l'appli installée.
 - **Rien n'est supprimé sans confirmation** : un lien, un événement, une carte, une page, un lien archivé, ou
   toutes les pages lors d'un import « Tout remplacer ». Ensuite, le bouton « Annuler » de la
   notification revient encore en arrière.

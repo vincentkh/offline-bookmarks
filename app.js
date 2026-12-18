@@ -7,7 +7,7 @@ import {
   parseRepo, seal, sealBytes, toB64, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
-const APP_VERSION = '22'; // le même que VERSION dans sw.js (vérifié par npm test)
+const APP_VERSION = '23'; // le même que VERSION dans sw.js (vérifié par npm test)
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
@@ -903,7 +903,8 @@ const NEW_CARD = '+nouvelle'; // valeur de l'option « Nouvelle carte » de la l
 
 /** Fiche d'un lien. `newCardTitle` : propose (et choisit) une nouvelle carte de ce nom, créée à
  * l'enregistrement sur la page affichée (lien d'ajout vers une carte qui n'existe pas encore). */
-function linkDialog({ linkId, cardId, url = '', title = '', note = '', newCardTitle = '', onSaved } = {}) {
+function linkDialog({ linkId, cardId, url = '', title = '', note = '', newCardTitle = '', onSaved, onDone } = {}) {
+  let added = false; // pour `onDone` : fiche fermée après un enregistrement, ou sans
   const found = linkId ? findLink(linkId) : null;
   const link = found?.link;
   if (!link && !newCardTitle && !state.pages.some((p) => p.columns.flat().some(isLinkCard))) {
@@ -994,10 +995,12 @@ function linkDialog({ linkId, cardId, url = '', title = '', note = '', newCardTi
           onSaved?.(target.card);
           if (target.page.id !== state.activePage) toast(`Enregistré dans « ${target.card.title} » (page ${target.page.name})`);
           else flash(saved.id);
+          added = true;
           return true;
         },
       },
     ].filter(Boolean),
+    onClose: () => onDone?.(added),
   });
 }
 
@@ -3557,7 +3560,8 @@ const EVENT_CARD_KEY = 'favoris:event-card'; // dernière carte d'événements u
 
 /** Fiche d'un événement. `prefill` { text, date, end } : valeurs proposées (lien d'ajout) ; `note` : un
  * message en tête. Sans carte d'événements, une carte « Événements » est créée à l'enregistrement. */
-function eventDialog({ eventId, cardId, prefill = {}, note = '' } = {}) {
+function eventDialog({ eventId, cardId, prefill = {}, note = '', onDone } = {}) {
+  let added = false; // pour `onDone` : fiche fermée après un enregistrement, ou sans
   const found = eventId ? findEvent(eventId) : null;
   const ev = found?.ev;
   const cards = state.pages.flatMap((p) => p.columns.flat().filter(isEventsCard).map((c) => ({ page: p, card: c })));
@@ -3630,10 +3634,12 @@ function eventDialog({ eventId, cardId, prefill = {}, note = '' } = {}) {
           render();
           if (past) toast(`Date passée : rangé dans les événements passés de « ${target.title || 'Sans titre'} »`);
           else flash(saved.id);
+          added = true;
           return true;
         },
       },
     ].filter(Boolean),
+    onClose: () => onDone?.(added),
   });
 }
 
@@ -3683,7 +3689,7 @@ function handleEventLink() {
   if (wanted && !card && cards.length) notes.push(`Pas de carte « ${params.get('carte')} » : choisis-en une.`);
   const same = date && cards.flatMap((c) => c.events.map((e) => ({ c, e }))).find(({ e }) => e.date === date && fold(e.text) === fold(text));
   if (same) notes.push(`Il existe déjà dans « ${same.c.title || 'Sans titre'} »${same.e.archivedAt ? ' (événements passés)' : ''}.`);
-  eventDialog({ cardId: card?.id, prefill: { text, date, end }, note: notes.join(' ') });
+  eventDialog({ cardId: card?.id, prefill: { text, date, end }, note: notes.join(' '), onDone: closeLinkTab });
 }
 
 /* Lien d'ajout d'un ticket au backlog : ./?backlog=<adresse du ticket>&titre=<description> ouvre la
@@ -3701,7 +3707,21 @@ function handleBacklogLink() {
   const card = state.pages.flatMap((p) => p.columns.flat()).filter(isLinkCard).find((c) => fold(c.title || '') === fold(name));
   const notes = ['Ticket proposé par un lien : vérifie-le, puis « Ajouter ».'];
   if (raw && !url) notes.push(`Adresse illisible dans le lien : « ${raw.slice(0, 120)} ».`);
-  linkDialog({ url: url || raw, title, cardId: card?.id, note: notes.join(' '), newCardTitle: card ? '' : name });
+  linkDialog({ url: url || raw, title, cardId: card?.id, note: notes.join(' '), newCardTitle: card ? '' : name, onDone: closeLinkTab });
+}
+
+/* Un lien d'ajout cliqué dans une autre appli (l'appli Claude…) s'ouvre dans un nouvel onglet du
+ * navigateur, pas dans l'appli installée. Une fois la fiche fermée, cet onglet se ferme tout seul :
+ * l'appli installée, déjà ouverte, a les mêmes données et montre déjà l'ajout. Jamais dans l'appli
+ * installée. C'est le navigateur qui décide : il ne laisse fermer qu'un onglet tout neuf (une seule
+ * page dans son historique) ; sinon, l'onglet reste ouvert, avec le message. */
+function closeLinkTab(added) {
+  if (matchMedia('(display-mode: standalone)').matches) return;
+  toast(added ? 'Ajouté dans Favoris ✓ : cet onglet se ferme…' : 'Rien n’a été ajouté : cet onglet se ferme…');
+  setTimeout(() => {
+    window.close();
+    setTimeout(() => toast(added ? 'Ajouté dans Favoris ✓ : tu peux fermer cet onglet.' : 'Rien n’a été ajouté : tu peux fermer cet onglet.'), 400);
+  }, added ? 1300 : 700);
 }
 
 /** Aide des liens d'ajout (événement, ticket du backlog), avec les consignes à donner à Claude. */

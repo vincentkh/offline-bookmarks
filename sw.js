@@ -4,7 +4,7 @@
  * Rappels des événements : montrés à la demande de l'appli, ou quand le dépôt de synchro envoie une
  * notification vide (« push ») le matin d'un rappel, appli fermée. */
 
-const VERSION = '21';
+const VERSION = '22';
 const SHELL = `favoris-shell-${VERSION}`;
 const ICONS = 'favoris-icons';
 const FILES = [

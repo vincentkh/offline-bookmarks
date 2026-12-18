@@ -153,8 +153,15 @@ Un export de favoris de navigateur (Chrome, Firefox) s'importe de la même faço
   (dernier jour) et `carte` (titre de la carte d'événements) sont facultatifs ; dates AAAA-MM-JJ ou
   JJ/MM/AAAA. Un événement identique déjà présent est signalé ; sans carte d'événements, une carte
   « Événements » est créée à l'ajout. Pratique pour qu'un assistant comme Claude prépare un
-  événement : bouton ⋯ d'une carte d'événements → **Lien d'ajout…** montre des exemples et
-  **Copier les consignes**, un texte à donner à Claude (ou à mettre dans ses instructions).
+  événement : menu ⋮ → **Liens d'ajout pour Claude…** (ou bouton ⋯ d'une carte d'événements →
+  **Liens d'ajout…**) montre des exemples et **Copier les consignes**, un texte à donner à Claude
+  (ou à mettre dans ses instructions).
+- **Lien d'ajout d'un ticket au backlog** : `…/offline-bookmarks/?backlog=<adresse du ticket>&titre=<description>`
+  (valeurs encodées, adresse du ticket comprise) ouvre la fiche « Ajouter un lien » remplie, dans la
+  carte **Backlog** ; rien n'est ajouté avant **Ajouter**. Claude rédige la description d'après le
+  ticket, comme un titre de session, quand on lui dit que c'est pour le backlog (voir les consignes
+  ci-dessus). `carte` (facultatif) choisit une autre carte de liens ; si la carte n'existe pas encore,
+  elle est créée sur la page affichée au moment d'**Ajouter**. Un ticket déjà enregistré est signalé.
 - **Rien n'est supprimé sans confirmation** : un lien, un événement, une carte, une page, un lien archivé, ou
   toutes les pages lors d'un import « Tout remplacer ». Ensuite, le bouton « Annuler » de la
   notification revient encore en arrière.

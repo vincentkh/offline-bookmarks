@@ -7,7 +7,7 @@ import {
   parseRepo, seal, sealBytes, toB64, unseal, unsealBytes, WrongKeyError,
 } from './sync-core.js';
 
-const APP_VERSION = '21'; // le même que VERSION dans sw.js (vérifié par npm test)
+const APP_VERSION = '22'; // le même que VERSION dans sw.js (vérifié par npm test)
 const KEY = 'favoris:data';
 const ICON_KEY = 'favoris:icons';
 const LIMITS = { icon: [12, 96], text: [10, 24], cols: [1, 6] };
@@ -737,6 +737,7 @@ function openMainMenu(anchor) {
     { label: 'Fond d’écran…', icon: I.image, fn: wallpaperDialog },
     { label: 'Icônes manquantes…', icon: I.globe, hint: state.settings.iconService ? 'DuckDuckGo' : 'sites seuls', fn: iconServiceDialog },
     { label: 'Doublons…', icon: I.copy, hint: duplicatesHint(), fn: duplicatesDialog },
+    { label: 'Liens d’ajout pour Claude…', icon: I.link, hint: 'événement, backlog', fn: addLinksDialog },
     { label: 'Synchronisation…', icon: I.cloud, hint: syncHint(), fn: syncDialog },
     '-',
     { label: 'Exporter une sauvegarde', icon: I.download, hint: '.json', fn: exportJson },
@@ -898,10 +899,14 @@ function cardSelect(selectedId) {
   return select;
 }
 
-function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved } = {}) {
+const NEW_CARD = '+nouvelle'; // valeur de l'option « Nouvelle carte » de la liste des cartes
+
+/** Fiche d'un lien. `newCardTitle` : propose (et choisit) une nouvelle carte de ce nom, créée à
+ * l'enregistrement sur la page affichée (lien d'ajout vers une carte qui n'existe pas encore). */
+function linkDialog({ linkId, cardId, url = '', title = '', note = '', newCardTitle = '', onSaved } = {}) {
   const found = linkId ? findLink(linkId) : null;
   const link = found?.link;
-  if (!link && !state.pages.some((p) => p.columns.flat().some(isLinkCard))) {
+  if (!link && !newCardTitle && !state.pages.some((p) => p.columns.flat().some(isLinkCard))) {
     const c = newCard('Divers');
     currentPage().columns[0].push(c);
     save();
@@ -910,7 +915,7 @@ function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved }
   }
   if (cardId && !isLinkCard(findCard(cardId)?.card)) cardId = undefined;
   const defaultCard = found?.card.id ?? cardId
-    ?? (currentPage().columns.flat().find(isLinkCard) ?? state.pages.flatMap((p) => p.columns.flat()).find(isLinkCard)).id;
+    ?? (currentPage().columns.flat().find(isLinkCard) ?? state.pages.flatMap((p) => p.columns.flat()).find(isLinkCard))?.id;
 
   const urlIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'exemple.fr ou https://…', value: link?.url ?? url, autofocus: !link && !url });
   const urlErr = h('span', { class: 'field-error', hidden: true }, 'Adresse invalide.');
@@ -923,6 +928,10 @@ function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved }
   const titleIn = h('input', { type: 'text', placeholder: 'Facultatif : le nom du site par défaut', value: link?.title ?? title });
   const iconIn = h('input', { type: 'text', inputmode: 'url', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', placeholder: 'https://…/logo.png', value: link?.icon ?? '' });
   const cardIn = cardSelect(defaultCard);
+  if (newCardTitle) {
+    cardIn.prepend(h('option', { value: NEW_CARD }, `Nouvelle carte « ${newCardTitle} » (page ${currentPage().name})`));
+    cardIn.value = NEW_CARD;
+  }
   urlIn.addEventListener('input', () => { urlIn.classList.remove('invalid'); urlErr.hidden = true; checkDuplicate(); });
 
   const urlField = field('Adresse', urlIn);
@@ -955,6 +964,13 @@ function linkDialog({ linkId, cardId, url = '', title = '', note = '', onSaved }
             urlErr.hidden = false;
             urlIn.focus();
             return false;
+          }
+          if (cardIn.value === NEW_CARD) {
+            const page = currentPage();
+            const card = newCard(newCardTitle, page.columns.flat().find(isLinkCard));
+            lightestColumn(page).push(card);
+            cardIn.append(h('option', { value: card.id }));
+            cardIn.value = card.id; // un second envoi ne recrée pas la carte
           }
           const target = findCard(cardIn.value);
           if (!target) return false;
@@ -3530,7 +3546,7 @@ function openEventsCardMenu(anchor, card) {
     { label: 'Ajouter un événement', icon: I.plus, fn: () => eventDialog({ cardId: card.id }) },
     { label: 'Paramètres…', icon: I.sliders, fn: () => cardSettings(card) },
     { label: 'Rappels…', icon: I.bell, hint: remindersHint(), fn: remindersDialog },
-    { label: 'Lien d’ajout…', icon: I.link, hint: 'pour Claude', fn: eventLinkDialog },
+    { label: 'Liens d’ajout…', icon: I.link, hint: 'pour Claude', fn: addLinksDialog },
     { label: `Événements passés (${past})…`, icon: I.archive, fn: () => pastEventsDialog(card) },
     '-',
     { label: 'Supprimer la carte…', icon: I.trash, danger: true, fn: () => confirmDeleteCard(card) },
@@ -3670,18 +3686,44 @@ function handleEventLink() {
   eventDialog({ cardId: card?.id, prefill: { text, date, end }, note: notes.join(' ') });
 }
 
-function eventLinkDialog() {
+/* Lien d'ajout d'un ticket au backlog : ./?backlog=<adresse du ticket>&titre=<description> ouvre la
+ * fiche « Ajouter un lien » remplie, dans la carte « Backlog » (ou `&carte=` : une autre carte de
+ * liens). Claude rédige la description d'après le ticket. Sans cette carte, elle est créée sur la page
+ * affichée au moment d'« Ajouter ». */
+function handleBacklogLink() {
+  const params = new URLSearchParams(location.search);
+  if (!params.has('backlog')) return;
+  history.replaceState(null, '', location.pathname + location.hash);
+  const raw = (params.get('backlog') ?? '').trim();
+  const url = normalizeUrl(raw);
+  const title = (params.get('titre') ?? '').trim().slice(0, 200);
+  const name = (params.get('carte') ?? '').trim().slice(0, 80) || 'Backlog';
+  const card = state.pages.flatMap((p) => p.columns.flat()).filter(isLinkCard).find((c) => fold(c.title || '') === fold(name));
+  const notes = ['Ticket proposé par un lien : vérifie-le, puis « Ajouter ».'];
+  if (raw && !url) notes.push(`Adresse illisible dans le lien : « ${raw.slice(0, 120)} ».`);
+  linkDialog({ url: url || raw, title, cardId: card?.id, note: notes.join(' '), newCardTitle: card ? '' : name });
+}
+
+/** Aide des liens d'ajout (événement, ticket du backlog), avec les consignes à donner à Claude. */
+function addLinksDialog() {
   const base = appBase();
   const example = `${base}?evenement=${encodeURIComponent('MEP v4.2')}&date=${addDays(dayOf(), 7)}`;
   const range = `${base}?evenement=${encodeURIComponent('Astreinte')}&date=${addDays(dayOf(), 14)}&fin=${addDays(dayOf(), 20)}`;
-  const brief = `Pour ajouter un événement à mon appli Favoris, donne-moi un lien cliquable de la forme ${base}?evenement=DESCRIPTION&date=AAAA-MM-JJ`
-    + ' ; ajoute &fin=AAAA-MM-JJ pour un événement de plusieurs jours (dernier jour inclus), et &carte=TITRE pour choisir la carte d’événements.'
-    + ' Encode les espaces et les caractères spéciaux (%20…). Un lien par événement.';
+  const ticket = `${base}?backlog=${encodeURIComponent('https://tickets.example/PROJ-123')}&titre=${encodeURIComponent('PROJ-123 · Export CSV en erreur')}`;
+  const brief = [
+    'Liens d’ajout pour mon appli Favoris : tu me donnes un lien cliquable, je vérifie la fiche qui s’ouvre, puis je l’ajoute.',
+    `1. Événement (astreinte, MEP, rendez-vous…) : ${base}?evenement=DESCRIPTION&date=AAAA-MM-JJ`
+      + ' ; ajoute &fin=AAAA-MM-JJ pour plusieurs jours (dernier jour inclus), et &carte=TITRE seulement si je nomme une carte. Sans année, prends la prochaine date à venir.',
+    `2. Ticket pour mon backlog, seulement quand je dis que c’est pour le backlog : ${base}?backlog=ADRESSE_DU_TICKET&titre=DESCRIPTION`
+      + ', où DESCRIPTION est un titre court que tu rédiges d’après le contenu du ticket (l’essentiel en quelques mots, comme un titre de session, précédé de sa référence si elle existe) ; &carte=TITRE seulement si je nomme une autre carte que Backlog.',
+    'Encode chaque valeur, adresse du ticket comprise (%20 pour un espace, %3A%2F%2F pour « :// »…). Un lien par événement ou par ticket.',
+  ].join('\n');
   openDialog({
-    title: 'Lien d’ajout d’un événement',
+    title: 'Liens d’ajout pour Claude',
     sheet: true,
     body: [
-      h('p', null, 'Un lien de cette forme ouvre la fiche « Nouvel événement » déjà remplie : il reste à vérifier, puis « Ajouter ». Rien n’est ajouté sans toi.'),
+      h('p', null, 'Ces liens ouvrent une fiche déjà remplie : il reste à vérifier, puis « Ajouter ». Rien n’est ajouté sans toi.'),
+      h('h4', { class: 'dlg-sub' }, 'Un événement'),
       h('a', { class: 'link-example', href: example }, example),
       h('ul', { class: 'help-list' },
         h('li', null, h('strong', null, 'evenement'), ' : la description.'),
@@ -3689,8 +3731,14 @@ function eventLinkDialog() {
         h('li', null, h('strong', null, 'fin'), ' (facultatif) : le dernier jour, pour une astreinte ou des congés.'),
         h('li', null, h('strong', null, 'carte'), ' (facultatif) : le titre de la carte d’événements.')),
       h('a', { class: 'link-example', href: range }, range),
+      h('h4', { class: 'dlg-sub' }, 'Un ticket dans le backlog'),
+      h('a', { class: 'link-example', href: ticket }, ticket),
+      h('ul', { class: 'help-list' },
+        h('li', null, h('strong', null, 'backlog'), ' : l’adresse du ticket.'),
+        h('li', null, h('strong', null, 'titre'), ' : la description, rédigée par Claude d’après le ticket.'),
+        h('li', null, h('strong', null, 'carte'), ' (facultatif) : une autre carte que « Backlog ». Sans cette carte, elle est créée à l’ajout.')),
       h('p', { class: 'field-hint' }, 'Pour que Claude te prépare ces liens, colle-lui ces consignes (ou mets-les dans ses instructions) :'),
-      h('p', { class: 'link-example' }, brief),
+      h('p', { class: 'link-example brief' }, brief),
     ],
     actions: [
       { label: 'Copier les consignes', fn: () => { navigator.clipboard.writeText(brief).then(() => toast('Consignes copiées'), () => toast('Copie impossible')); return false; } },
@@ -4296,6 +4344,7 @@ render();
 applyWallpaper();
 handleShare();
 handleEventLink();
+handleBacklogLink();
 startSync();
 autoArchive();
 setTimeout(backupCheck, 4000);

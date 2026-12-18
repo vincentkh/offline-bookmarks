@@ -583,3 +583,4 @@ a.btn.primary { color: #fff; }
   word-break: break-all; color: var(--text); user-select: text; -webkit-user-select: text;
 }
 a.link-example { color: var(--accent); }
+.link-example.brief { white-space: pre-line; }
